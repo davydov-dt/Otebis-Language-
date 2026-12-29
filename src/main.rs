@@ -1,3 +1,40 @@
-fn main() {
-    println!("otebis {}", otebis::VERSION);
+use std::env;
+use std::ffi::OsString;
+use std::fs;
+use std::path::Path;
+use std::process::ExitCode;
+
+fn source_to_rust(path: &Path) -> Result<String, String> {
+    let source = fs::read_to_string(path)
+        .map_err(|error| format!("ne_vyvez: cannot read {}: {error}", path.display()))?;
+    otebis::lower::lower(&source)
+        .map_err(|error| otebis::diagnostics::format_error(path, &source, &error))
+}
+
+fn help() {
+    println!("otebis {}\n\nUsage: otebis <command>\n\n  emit <file.ot>   Print the generated Rust source\n  --version        Display compiler version\n  --help           Show this help", otebis::VERSION);
+}
+
+fn dispatch(args: Vec<OsString>) -> Result<ExitCode, String> {
+    let Some(command) = args.first().and_then(|s| s.to_str()) else {
+        help();
+        return Ok(ExitCode::SUCCESS);
+    };
+    match command {
+        "--version" | "-V" => println!("otebis {}", otebis::VERSION),
+        "--help" | "-h" | "help" => help(),
+        "emit" => {
+            if args.len() != 2 { return Err("Usage: otebis emit <file.ot>".into()); }
+            print!("{}", source_to_rust(Path::new(&args[1]))?);
+        }
+        _ => return Err(format!("ne_vyvez: unknown command `{command}`; run `otebis --help`")),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn main() -> ExitCode {
+    match dispatch(env::args_os().skip(1).collect()) {
+        Ok(status) => status,
+        Err(error) => { eprintln!("{error}"); ExitCode::FAILURE }
+    }
 }
