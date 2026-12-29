@@ -11,3 +11,5 @@ pub mod lower;
 pub mod diagnostics;
 
 pub mod backend;
+
+pub mod llvm;
