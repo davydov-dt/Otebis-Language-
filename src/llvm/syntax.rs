@@ -24,7 +24,7 @@ pub struct Expr { pub offset: usize, pub kind: ExprKind, height: usize }
 #[derive(Debug, Clone, PartialEq)]
 pub enum ExprKind {
     Number(String), Bool(bool), Text(String), Var(String),
-    Unary(Unary, Box<Expr>), Binary(Binary, Box<Expr>, Box<Expr>), Call(String, Vec<Expr>),
+    Unary(Unary, Box<Expr>), Binary(Binary, Box<Expr>, Box<Expr>), Call(String, Vec<Expr>), Propagate(Box<Expr>),
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stmt { pub offset: usize, pub kind: StmtKind }
@@ -230,7 +230,13 @@ impl<'a> Parser<'a> {
     fn expr(&mut self, minimum: u8) -> Result<Expr, ParseError> {
         self.nested(|p| {
             let mut lhs = p.prefix()?;
-            while let Some((op, precedence)) = binding(p.current().text) {
+            loop {
+                if p.current().text=="ti_pon" {
+                    p.take(); let offset=lhs.offset; let height=lhs.height+1;
+                    if height>MAX_RECURSION {return Err(p.error("native expression tree exceeds 128 levels"));}
+                    lhs=Expr {offset,kind:ExprKind::Propagate(Box::new(lhs)),height}; continue;
+                }
+                let Some((op,precedence))=binding(p.current().text) else {break;};
                 if precedence < minimum { break; }
                 p.take();
                 let offset = lhs.offset;

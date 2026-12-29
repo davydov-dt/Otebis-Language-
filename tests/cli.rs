@@ -367,3 +367,26 @@ fn llvm_result_scalar_constructors_and_exhaustive_match() {
     assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
     assert_eq!(String::from_utf8_lossy(&result.stdout), "-5\nnegative\n-1.25\ntrue\n");
 }
+
+#[test]
+fn llvm_ti_pon_propagates_error_and_unwraps_success() {
+    if !llvm_tools_available() { return; }
+    let dir = TestDir::new(); let source = dir.0.join("propagate.ot");
+    fs::write(&source, r#"koroche safe(n:i32)->Result<i32,str> {
+        esli n<0 { otebis ne_vyvez("negative") }
+        otebis zaebis(n*2)
+    }
+    koroche flow(n:i32)->Result<i32,str> {
+        gaz owned=String("scope")
+        gaz v_pol x=safe(n) ti_pon
+        x=safe(x) ti_pon
+        bazar(owned)
+        otebis zaebis(x+1)
+    }
+    razberi flow(3) {zaebis(x)=>{bazar(x)},ne_vyvez(e)=>{bazar(e)}}
+    razberi flow(-3) {zaebis(x)=>{bazar(x)},ne_vyvez(e)=>{bazar(e)}}
+    "#).unwrap();
+    let result=Command::new(env!("CARGO_BIN_EXE_otebis")).current_dir(&dir.0).arg("pognali").arg(source).output().unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    assert_eq!(String::from_utf8_lossy(&result.stdout), "scope\n13\nnegative\n");
+}

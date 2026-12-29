@@ -20,7 +20,7 @@ impl Ownership<'_> {
                     state.live.remove(&id); expr.kind = TypedKind::MoveVar(id);
                 }
             }
-            TypedKind::ResultValue { payload:value,.. } | TypedKind::MakeString(value) | TypedKind::CloneString(value) | TypedKind::Length(value) | TypedKind::Unary(_,value) => self.expression(value,false,state)?,
+            TypedKind::Propagate {value,..} | TypedKind::ResultValue { payload:value,.. } | TypedKind::MakeString(value) | TypedKind::CloneString(value) | TypedKind::Length(value) | TypedKind::Unary(_,value) => self.expression(value,false,state)?,
             TypedKind::Binary(_,left,right) => { self.expression(left,false,state)?; self.expression(right,false,state)?; }
             TypedKind::Concat(left,right) => {
                 self.expression(left,false,state)?;

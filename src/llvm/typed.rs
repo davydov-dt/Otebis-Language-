@@ -24,7 +24,7 @@ pub struct TypedExpr { pub ty: Type, pub kind: TypedKind, pub offset: usize }
 pub enum TypedKind {
     I32(i32), I64(i64), F64(f64), Bool(bool), Text(String), Var(usize), MoveVar(usize),
     Unary(Unary, Box<TypedExpr>), Binary(Binary, Box<TypedExpr>, Box<TypedExpr>),
-    Call(String, Vec<TypedExpr>), ResultValue { success: bool, payload: Box<TypedExpr> }, MakeString(Box<TypedExpr>), CloneString(Box<TypedExpr>), Concat(Box<TypedExpr>, Box<TypedExpr>), Length(Box<TypedExpr>), Bazar(Option<Box<TypedExpr>>), BazarFormat { format: String, args: Vec<TypedExpr> },
+    Call(String, Vec<TypedExpr>), ResultValue { success: bool, payload: Box<TypedExpr> }, Propagate {value:Box<TypedExpr>, caller_result:Type}, MakeString(Box<TypedExpr>), CloneString(Box<TypedExpr>), Concat(Box<TypedExpr>, Box<TypedExpr>), Length(Box<TypedExpr>), Bazar(Option<Box<TypedExpr>>), BazarFormat { format: String, args: Vec<TypedExpr> },
 }
 #[derive(Clone)]
 struct Signature { params: Vec<Type>, result: Type }
@@ -69,6 +69,7 @@ impl<'a> Checker<'a> {
     }
     fn hint(&self, expr: &Expr) -> Option<Type> {
         match &expr.kind {
+            ExprKind::Propagate(value) => self.hint(value).and_then(|ty| if let Type::Result(ok,_) = ty {Some(ok.ty())} else {None}),
             ExprKind::Number(text) => type_hint_number(text), ExprKind::Bool(_) => Some(Type::Bool), ExprKind::Text(_) => Some(Type::Str),
             ExprKind::Var(name) => self.lookup(name, expr.offset).ok().map(|x| x.ty),
             ExprKind::Unary(Unary::Not, _) => Some(Type::Bool), ExprKind::Unary(Unary::Neg, inner) => self.hint(inner),
@@ -81,6 +82,7 @@ impl<'a> Checker<'a> {
     fn expression(&mut self, expr: &Expr, expected: Option<Type>) -> Result<TypedExpr, ParseError> {
         let offset = expr.offset;
         let typed = match &expr.kind {
+            ExprKind::Propagate(_) => return Err(err(offset,"ti_pon is currently allowed only as the whole statement value (e.g. gaz x = work() ti_pon); split nested expressions")),
             ExprKind::Number(text) => numeric_literal(text, false, expected, offset)?,
             ExprKind::Bool(value) => TypedExpr { ty: Type::Bool, kind: TypedKind::Bool(*value), offset },
             ExprKind::Text(text) => {
@@ -140,6 +142,16 @@ impl<'a> Checker<'a> {
             if expected != typed.ty { return Err(err(offset, format!("expected {}, found {}", expected.name(), typed.ty.name()))); }
         }
         Ok(typed)
+    }
+    fn statement_expression(&mut self, expr:&Expr, expected:Option<Type>)->Result<TypedExpr,ParseError> {
+        let ExprKind::Propagate(value)=&expr.kind else {return self.expression(expr,expected);};
+        let value=self.expression(value,None)?;
+        let Type::Result(ok,error)=value.ty else {return Err(err(expr.offset,"ti_pon requires a Result value"));};
+        let Type::Result(_,caller_error)=self.result else {return Err(err(expr.offset,"ti_pon requires the enclosing function to return Result"));};
+        if error!=caller_error {return Err(err(expr.offset,format!("ti_pon error type mismatch: expected {}, found {}",caller_error.ty().name(),error.ty().name())));}
+        let ty=ok.ty();
+        if let Some(expected)=expected {if expected!=ty {return Err(err(expr.offset,format!("expected {}, found {}",expected.name(),ty.name())));}}
+        Ok(TypedExpr {ty,kind:TypedKind::Propagate {value:Box::new(value),caller_result:self.result},offset:expr.offset})
     }
     fn bazar(&mut self, args: &[Expr], offset: usize) -> Result<TypedExpr, ParseError> {
         let kind = if let Some(Expr { kind: ExprKind::Text(text), .. }) = args.first() {
@@ -211,7 +223,7 @@ impl<'a> Checker<'a> {
         let offset = stmt.offset;
         Ok(match &stmt.kind {
             StmtKind::Let { name, mutable, annotation, value } => {
-                let value = self.expression(value, *annotation)?;
+                let value = self.statement_expression(value, *annotation)?;
                 if value.ty == Type::Unit { return Err(err(offset, "a variable cannot store unit type")); }
                 let id = self.add_var(name.clone(), value.ty, *mutable).id;
                 TypedStmt::Let(id, value)
@@ -219,7 +231,7 @@ impl<'a> Checker<'a> {
             StmtKind::Assign { name, op, value } => {
                 let var = self.lookup(name, offset)?;
                 if !var.mutable { return Err(err(offset, format!("`{name}` is immutable; declare `gaz v_pol` to permit assignment"))); }
-                let value = self.expression(value, Some(var.ty))?;
+                let value = if op.is_none() {self.statement_expression(value,Some(var.ty))?} else {self.expression(value,Some(var.ty))?};
                 let value = if let Some(op) = op { self.binary(*op, TypedExpr { ty: var.ty, kind: TypedKind::Var(var.id), offset }, value, offset)? } else { value };
                 TypedStmt::Assign(var.id, value)
             }
@@ -267,14 +279,14 @@ impl<'a> Checker<'a> {
                 } else { self.bazar(args, offset)? };
                 TypedStmt::Panic(message)
             }
-            StmtKind::Expr(expr) => TypedStmt::Expr(self.expression(expr, None)?),
+            StmtKind::Expr(expr) => TypedStmt::Expr(self.statement_expression(expr, None)?),
         })
     }
 }
 
 fn unresolved_calls(expr: &Expr, names: &HashSet<String>, sigs: &HashMap<String,Signature>) -> bool {
     match &expr.kind {
-        ExprKind::Unary(_, inner) => unresolved_calls(inner, names, sigs),
+        ExprKind::Unary(_, inner) | ExprKind::Propagate(inner) => unresolved_calls(inner, names, sigs),
         ExprKind::Binary(_, left, right) => unresolved_calls(left, names, sigs) || unresolved_calls(right, names, sigs),
         ExprKind::Call(name, args) => (names.contains(name) && !sigs.contains_key(name)) || args.iter().any(|arg| unresolved_calls(arg, names, sigs)),
         _ => false,
@@ -419,5 +431,19 @@ mod result_tests {
             ("gaz a:Result<i32,bool> = zaebis(1); bazar(a)", "razberi Result"),
             ("gaz a:Result<Result<i32,bool>,bool> = zaebis(1)", "payload"),
         ] { let error=parse_and_check(src).unwrap_err(); assert!(error.message.contains(msg), "{src}: {}",error.message); }
+    }
+}
+
+#[cfg(test)]
+mod propagation_tests {
+    use super::*;
+    #[test]
+    fn propagation_checks_enclosing_error_type_and_expression_position(){
+        for (src,msg) in [
+          ("gaz a:Result<i32,str> = zaebis(1); gaz b=a ti_pon", "enclosing function"),
+          ("koroche f()->Result<i32,str> {gaz a=1 ti_pon; otebis zaebis(a)}\nkoroche main(){}", "requires a Result"),
+          ("koroche f()->Result<i32,str> {gaz a:Result<i32,bool> = zaebis(1); gaz b=a ti_pon; otebis zaebis(b)}\nkoroche main(){}", "error type mismatch"),
+          ("koroche f()->Result<i32,str> {gaz a:Result<i32,str> = zaebis(1); gaz b=(a ti_pon)+1; otebis zaebis(b)}\nkoroche main(){}", "whole statement"),
+        ] {let error=parse_and_check(src).unwrap_err(); assert!(error.message.contains(msg),"{src}: {}",error.message);}
     }
 }

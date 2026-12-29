@@ -160,6 +160,15 @@ impl<'a> FunctionEmitter<'a> {
                 self.value(ty, format!("{instruction} {} {}, {}", ir_type(lhs.ty), lhs.operand, rhs.operand))
             }
             TypedKind::ResultValue {success,payload} => { let payload=self.expr(payload); self.result_value(ty,*success,payload) }
+            TypedKind::Propagate {value,caller_result} => {
+                let value=self.expr(value);
+                let Type::Result(ok,error)=value.ty else {unreachable!("checked Result")};
+                let tag=self.result_tag(&value); let yes=self.fresh_label(); let no=self.fresh_label();
+                self.term(format!("br i1 {}, label %{yes}, label %{no}",tag.operand));
+                self.label(&no); let payload=self.result_payload(&value,error.ty()); let failure=self.result_value(*caller_result,false,payload);
+                self.cleanup(0); self.term(format!("ret {} {}",ir_type(*caller_result),failure.operand));
+                self.label(&yes); self.result_payload(&value,ok.ty())
+            }
             TypedKind::MakeString(source) | TypedKind::CloneString(source) => {
                 let source = self.expr(source);
                 let mut value = self.value(Type::String, format!("call ptr @ot_copy_text(ptr {})", source.operand));
