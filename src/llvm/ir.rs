@@ -132,6 +132,12 @@ impl<'a> FunctionEmitter<'a> {
         match stmt {
             TypedStmt::Let(id, expression) | TypedStmt::Assign(id, expression) => { let v = self.expr(expression); self.store(*id, &v); }
             TypedStmt::Expr(expression) => { self.expr(expression); }
+            TypedStmt::Panic(message) => {
+                self.expr(message);
+                // libc exit flushes output and returns a non-zero process status.
+                // The native scalar backend has no unwinding/destructor model.
+                self.inst("call void @exit(i32 1)"); self.term("unreachable");
+            }
             TypedStmt::For { id, start, end, inclusive, body } => {
                 // Evaluate the bounds once, and do not increment the inclusive maximum.
                 let start_value = self.expr(start); let end_value = self.expr(end); let ty = start.ty;
@@ -197,7 +203,7 @@ impl<'a> FunctionEmitter<'a> {
 pub fn generate(program: &TypedProgram) -> String {
     let mut module = Module::default(); let mut functions = String::new();
     for function in &program.functions { functions.push_str(&FunctionEmitter::new(&mut module).function(function)); }
-    let mut out = String::from("; Generated directly from Otebis typed AST\nsource_filename = \"otebis\"\n\ndeclare i32 @printf(ptr, ...)\ndeclare void @llvm.trap()\n\n");
+    let mut out = String::from("; Generated directly from Otebis typed AST\nsource_filename = \"otebis\"\n\ndeclare i32 @printf(ptr, ...)\ndeclare void @llvm.trap()\ndeclare void @exit(i32) noreturn\n\n");
     module.globals(&mut out); out.push('\n'); out.push_str(&functions);
     let main = program.functions.iter().find(|f| f.name == "main").expect("checked main");
     out.push_str("define i32 @main() {\nentry:\n");

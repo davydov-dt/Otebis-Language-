@@ -11,12 +11,12 @@ pub struct TypedFunction {
 }
 #[derive(Debug, Clone)]
 pub enum TypedStmt {
-    Let(usize, TypedExpr), Assign(usize, TypedExpr), Return(Option<TypedExpr>), Expr(TypedExpr),
+    Let(usize, TypedExpr), Assign(usize, TypedExpr), Return(Option<TypedExpr>), Expr(TypedExpr), Panic(TypedExpr),
     If { condition: TypedExpr, then_body: Vec<TypedStmt>, else_body: Vec<TypedStmt>, ends: bool },
     While { condition: TypedExpr, body: Vec<TypedStmt> }, Break, Continue,
     For { id: usize, start: TypedExpr, end: TypedExpr, inclusive: bool, body: Vec<TypedStmt> },
 }
-impl TypedStmt { fn terminates(&self) -> bool { matches!(self, Self::Return(_) | Self::If { ends: true, .. } | Self::Break | Self::Continue) } }
+impl TypedStmt { fn terminates(&self) -> bool { matches!(self, Self::Return(_) | Self::If { ends: true, .. } | Self::Break | Self::Continue | Self::Panic(_)) } }
 #[derive(Debug, Clone)]
 pub struct TypedExpr { pub ty: Type, pub kind: TypedKind, pub offset: usize }
 #[derive(Debug, Clone)]
@@ -223,6 +223,12 @@ impl<'a> Checker<'a> {
                 let value = value.as_ref().map(|value| self.expression(value, Some(self.result))).transpose()?;
                 if value.is_none() && self.result != Type::Unit { return Err(err(offset, format!("otebis must return {}", self.result.name()))); }
                 TypedStmt::Return(value)
+            }
+            StmtKind::Expr(Expr { kind: ExprKind::Call(name, args), .. }) if name == "pizdec" => {
+                let message = if args.is_empty() {
+                    TypedExpr { ty: Type::Unit, kind: TypedKind::BazarFormat { format: "pizdec\n".into(), args: Vec::new() }, offset }
+                } else { self.bazar(args, offset)? };
+                TypedStmt::Panic(message)
             }
             StmtKind::Expr(expr) => TypedStmt::Expr(self.expression(expr, None)?),
         })

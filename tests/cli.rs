@@ -228,3 +228,12 @@ fn llvm_pofig_discards_values_explicitly() {
     let result = Command::new(env!("CARGO_BIN_EXE_otebis")).current_dir(&dir.0).args(["pognali", "--backend", "llvm"]).arg(source).output().unwrap();
     assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr)); assert_eq!(String::from_utf8_lossy(&result.stdout), "work\ndone\n");
 }
+
+#[test]
+fn llvm_pizdec_is_a_terminating_native_statement() {
+    if !llvm_tools_available() { return; }
+    let dir = TestDir::new(); let source = dir.0.join("panic.ot");
+    fs::write(&source, "koroche fail()->i32 { gaz code=7; pizdec(\"pizdec {code}\") }\nbazar(fail())\n").unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_otebis")).current_dir(&dir.0).args(["pognali", "--backend", "llvm"]).arg(source).output().unwrap();
+    assert_eq!(result.status.code(), Some(1), "{}", String::from_utf8_lossy(&result.stderr)); assert_eq!(String::from_utf8_lossy(&result.stdout), "pizdec 7\n");
+}
