@@ -1,0 +1,13 @@
+koroche workload(iterations: u64, seed: u64) -> u64 {
+    gaz v_pol state = seed;
+    kruti _ in 0..iterations {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        state ^= state.rotate_right(17);
+    }
+    otebis state;
+}
+
+koroche main() {
+    gaz iterations = std::env::args().nth(1).unwrap().parse::<u64>().unwrap();
+    bazar(workload(iterations, 123456789));
+}
