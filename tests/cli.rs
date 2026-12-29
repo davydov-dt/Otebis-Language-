@@ -77,3 +77,18 @@ fn pognali_forwards_arguments_and_exit_code() {
     assert_eq!(output.status.code(), Some(7), "{}", String::from_utf8_lossy(&output.stderr));
     assert_eq!(String::from_utf8_lossy(&output.stdout), "a value with spaces\n");
 }
+
+#[test]
+fn prover_checks_without_a_binary_and_rejects_moved_values() {
+    let dir = TestDir::new();
+    let input = dir.0.join("check.ot");
+    fs::write(&input, "koroche main() { gaz s = String::from(\"hello\"); bazar(s); }").unwrap();
+    let tool = env!("CARGO_BIN_EXE_otebis");
+    let output = Command::new(tool).current_dir(&dir.0).arg("prover").arg(&input).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(!dir.0.join("otebis-out").exists());
+    fs::write(&input, "koroche main() { gaz s = String::from(\"hello\"); gaz other = s; bazar(s); bazar(other); }").unwrap();
+    let output = Command::new(tool).current_dir(&dir.0).arg("prover").arg(&input).output().unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("E0382"), "{}", String::from_utf8_lossy(&output.stderr));
+}

@@ -12,7 +12,7 @@ fn source_to_rust(path: &Path) -> Result<String, String> {
 }
 
 fn help() {
-    println!("otebis {}\n\nUsage: otebis <command>\n\n  soberi <file.ot> [-o PATH] [--debug]   Build a native executable\n  pognali <file.ot> [-- args...]   Build and run a native executable\n  emit <file.ot>   Print the generated Rust source\n  --version        Display compiler version\n  --help           Show this help", otebis::VERSION);
+    println!("otebis {}\n\nUsage: otebis <command>\n\n  soberi <file.ot> [-o PATH] [--debug]   Build a native executable\n  pognali <file.ot> [-- args...]   Build and run a native executable\n  prover <file.ot>  Type-check without linking or running\n  emit <file.ot>   Print the generated Rust source\n  --version        Display compiler version\n  --help           Show this help", otebis::VERSION);
 }
 
 fn build_args(args: &[OsString]) -> Result<(PathBuf, PathBuf, bool), String> {
@@ -60,6 +60,13 @@ fn dispatch(args: Vec<OsString>) -> Result<ExitCode, String> {
             if separator < args.len() { child.args(&args[separator + 1..]); }
             let status = child.status().map_err(|e| format!("ne_vyvez: failed to run native executable: {e}"))?;
             return Ok(ExitCode::from(status.code().and_then(|code| u8::try_from(code).ok()).unwrap_or(1)));
+        }
+        "prover" | "check" => {
+            if args.len() != 2 { return Err("Usage: otebis prover <file.ot>".into()); }
+            let input = Path::new(&args[1]);
+            let rust = source_to_rust(input)?;
+            otebis::backend::check(input, &rust)?;
+            println!("zaebis: {} checked", input.display());
         }
         "emit" => {
             if args.len() != 2 { return Err("Usage: otebis emit <file.ot>".into()); }

@@ -32,6 +32,15 @@ pub fn compile(input: &Path, source: &str, output: &Path, debug: bool) -> Result
     prevent_source_overwrite(input, output)?;
     mkdir_parent(output)?;
     let parent = output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    invoke_rustc(input, source, parent, Some(output), debug)
+}
+
+/// Type-check an Otebis executable without linking or executing any program.
+pub fn check(input: &Path, source: &str) -> Result<(), String> {
+    invoke_rustc(input, source, &env::temp_dir(), None, true)
+}
+
+fn invoke_rustc(input: &Path, source: &str, parent: &Path, output: Option<&Path>, debug: bool) -> Result<(), String> {
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e| e.to_string())?.as_nanos();
     let work = parent.join(format!(".otebis-{}-{nonce}", std::process::id()));
     fs::create_dir(&work).map_err(|e| format!("ne_vyvez: cannot create compiler workspace: {e}"))?;
@@ -39,14 +48,19 @@ pub fn compile(input: &Path, source: &str, output: &Path, debug: bool) -> Result
     fs::write(&generated, source).map_err(|e| format!("ne_vyvez: cannot write Rust source: {e}"))?;
 
     let compiler = env::var_os("OTEBIS_RUSTC").unwrap_or_else(|| OsString::from("rustc"));
-    let status = Command::new(compiler)
-        .args(["--edition=2021", "--crate-name", "ot_program", "--crate-type", "bin"])
+    let mut command = Command::new(compiler);
+    command.args(["--edition=2021", "--crate-name", "ot_program", "--crate-type", "bin"])
         .arg(if debug { "-Copt-level=0" } else { "-Copt-level=3" })
-        .arg(&generated).arg("-o").arg(output).status();
+        .arg(&generated);
+    let meta = work.join("checked.rmeta");
+    if let Some(output) = output { command.arg("-o").arg(output); }
+    else { command.arg("--emit=metadata").arg("-o").arg(&meta); }
+    let status = command.status();
     match status {
         Ok(status) if status.success() => {
             // Only remove the one temporary file and directory created above.
             let _ = fs::remove_file(&generated);
+            if output.is_none() { let _ = fs::remove_file(&meta); }
             let _ = fs::remove_dir(&work);
             Ok(())
         }
