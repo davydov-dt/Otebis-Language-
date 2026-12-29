@@ -177,6 +177,20 @@ impl<'a> FunctionEmitter<'a> {
                 };
                 self.value(ty, format!("{instruction} {} {}, {}", ir_type(lhs.ty), lhs.operand, rhs.operand))
             }
+            TypedKind::Http(method,url) => {
+                let method=self.expr(method);let url=self.expr(url);
+                let ptr=self.value(Type::String,format!("call ptr @ot_http_get(ptr {}, ptr {}, ptr %http_ok)",method.operand,url.operand));
+                self.release(&method);self.release(&url);
+                let is_null=self.value(Type::Bool,format!("icmp eq ptr {}, null",ptr.operand));
+                let fail=self.fresh_label();let ready=self.fresh_label();
+                self.term(format!("br i1 {}, label %{fail}, label %{ready}",is_null.operand));
+                self.label(&fail);self.cleanup(0);self.inst("call void @llvm.trap()");self.term("unreachable");self.label(&ready);
+                let status=self.value(Type::I32,"load i32, ptr %http_ok");
+                let tag=self.value(Type::Bool,format!("icmp ne i32 {}, 0",status.operand));
+                let result=self.value(ty,format!("insertvalue {} zeroinitializer, i1 {}, 0",ir_type(ty),tag.operand));
+                let mut result=self.value(ty,format!("insertvalue {} {}, ptr {}, 2",ir_type(ty),result.operand,ptr.operand));
+                result.temporary=true;result
+            }
             TypedKind::ResultValue {success,payload} => { let payload=self.expr(payload); self.result_value(ty,*success,payload) }
             TypedKind::Propagate {value,caller_result} => {
                 let value=self.expr(value);
@@ -294,7 +308,9 @@ impl<'a> FunctionEmitter<'a> {
         for (id, ty) in f.params.iter().enumerate() { self.store(id, &Value { ty: *ty, operand: format!("%arg{id}"), temporary: false }); if ty.owns() { self.scopes[0].push((id,*ty)); } }
         for stmt in &f.body { self.stmt(stmt); }
         if !self.terminated { debug_assert_eq!(f.result, Type::Unit); self.cleanup(0); self.term("ret void"); }
-        writeln!(self.output, "}}\n").unwrap(); self.output
+        writeln!(self.output, "}}\n").unwrap();
+        if self.output.contains("@ot_http_get(") {self.output=self.output.replacen("\nentry:\n","\nentry:\n  %http_ok = alloca i32\n",1);}
+        self.output
     }
 }
 
@@ -309,6 +325,7 @@ pub fn generate(program: &TypedProgram) -> String {
         writeln!(out, "declare ptr @malloc({size})\ndeclare void @free(ptr)\ndeclare {size} @strlen(ptr)\ndeclare ptr @memcpy(ptr, ptr, {size})\n\ndefine internal i64 @ot_text_len(ptr %text) {{\nentry:\n  %len = call {size} @strlen(ptr %text)\n{wide}\n}}\n\ndefine internal ptr @ot_copy_text(ptr %text) {{\nentry:\n  %len = call {size} @strlen(ptr %text)\n  %overflow = icmp eq {size} %len, -1\n  br i1 %overflow, label %bad, label %alloc\nalloc:\n  %size = add {size} %len, 1\n  %mem = call ptr @malloc({size} %size)\n  %null = icmp eq ptr %mem, null\n  br i1 %null, label %bad, label %copy\ncopy:\n  call ptr @memcpy(ptr %mem, ptr %text, {size} %size)\n  ret ptr %mem\nbad:\n  call void @llvm.trap()\n  unreachable\n}}\n").unwrap();
         writeln!(out, "define internal ptr @ot_concat_text(ptr %a, ptr %b) {{\nentry:\n  %alen = call {size} @strlen(ptr %a)\n  %blen = call {size} @strlen(ptr %b)\n  %room = sub {size} -1, %blen\n  %overflow = icmp uge {size} %alen, %room\n  br i1 %overflow, label %bad, label %alloc\nalloc:\n  %len = add {size} %alen, %blen\n  %size = add {size} %len, 1\n  %mem = call ptr @malloc({size} %size)\n  %null = icmp eq ptr %mem, null\n  br i1 %null, label %bad, label %copy\ncopy:\n  call ptr @memcpy(ptr %mem, ptr %a, {size} %alen)\n  %tail = getelementptr i8, ptr %mem, {size} %alen\n  %bsize = add {size} %blen, 1\n  call ptr @memcpy(ptr %tail, ptr %b, {size} %bsize)\n  ret ptr %mem\nbad:\n  call void @llvm.trap()\n  unreachable\n}}\n").unwrap();
     }
+    if functions.contains("@ot_http_get(") {out.push_str("declare ptr @ot_http_get(ptr, ptr, ptr)\n\n");}
     module.globals(&mut out); out.push('\n'); out.push_str(&functions);
     let main = program.functions.iter().find(|f| f.name == "main").expect("checked main");
     out.push_str("define i32 @main() {\nentry:\n");

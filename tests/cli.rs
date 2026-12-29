@@ -420,3 +420,72 @@ fn llvm_owning_result_moves_strings_through_variants_and_propagation() {
     assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
     assert_eq!(String::from_utf8_lossy(&result.stdout), "hello\noops\nscope hello\n5\noops\n");
 }
+
+#[test]
+fn llvm_pozovi_loopback_get_limits_and_errors() {
+    if std::env::var_os("OTEBIS_TEST_HTTP").is_none() { eprintln!("skipped optional HTTP integration test; set OTEBIS_TEST_HTTP=1"); return; }
+    assert!(llvm_tools_available());
+    use std::{io::{Read,Write}, net::TcpListener, thread, time::{Duration,Instant}};
+    let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+    let address=listener.local_addr().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let server=thread::spawn(move || {
+        let deadline=Instant::now()+Duration::from_secs(30);
+        let mut paths=Vec::new();
+        while paths.len()<9 && Instant::now()<deadline {
+            let (mut client,_)=match listener.accept(){Ok(pair)=>pair,Err(e) if e.kind()==std::io::ErrorKind::WouldBlock=>{thread::sleep(Duration::from_millis(5));continue},Err(e)=>panic!("fixture accept: {e}")};
+            client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            client.set_write_timeout(Some(Duration::from_secs(2))).unwrap();
+            let mut request=Vec::new();let mut buf=[0u8;1024];
+            while !request.windows(4).any(|s|s==b"\r\n\r\n") && request.len()<8192 {
+                let n=client.read(&mut buf).unwrap();if n==0{break;}request.extend_from_slice(&buf[..n]);
+            }
+            let request=String::from_utf8_lossy(&request);
+            let parts:Vec<_>=request.lines().next().unwrap().split_whitespace().collect();
+            assert_eq!(parts[0],"GET");let path=parts[1].to_owned();paths.push(path.clone());
+            let response=match path.as_str(){
+                "/ok"=>b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: close\r\n\r\n\xD0\x9F\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82".to_vec(),
+                "/empty"=>b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".to_vec(),
+                "/missing"=>b"HTTP/1.1 404 Not Found\r\nContent-Length: 6\r\nConnection: close\r\n\r\nsecret".to_vec(),
+                "/redirect"=>format!("HTTP/1.1 302 Found\r\nLocation: http://{address}/must-not-follow\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes(),
+                "/nul"=>b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\na\0b".to_vec(),
+                "/badutf"=>b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n\xC0\x80".to_vec(),
+                "/large"=>b"HTTP/1.1 200 OK\r\nContent-Length: 1048577\r\nConnection: close\r\n\r\n".to_vec(),
+                "/chunked"=>{let mut b=b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n100001\r\n".to_vec();b.extend(std::iter::repeat_n(b'x',1048577));b.extend_from_slice(b"\r\n0\r\n\r\n");b},
+                "/slow"=>{thread::sleep(Duration::from_millis(5200));Vec::new()},
+                other=>panic!("unexpected HTTP request path {other}"),
+            };
+            // Client deliberately closes on oversized/bad responses and timeout.
+            let _=client.write_all(&response);
+        }
+        paths
+    });
+    let dir=TestDir::new();let source=dir.0.join("http.ot");
+    let script=r#"koroche fetch(url:String)->Result<i64,String> {
+        gaz payload=pozovi("GET",url) ti_pon
+        bazar(payload)
+        otebis zaebis(len(payload))
+    }
+    koroche show(method:str,url:str) {
+        razberi pozovi(method,url) {zaebis(body)=>{bazar(body)} ne_vyvez(error)=>{bazar(error)}}
+    }
+    razberi fetch(String("http://ADDR/ok")) {zaebis(size)=>{bazar(size)} ne_vyvez(error)=>{bazar(error)}}
+    show("GET","http://ADDR/empty")
+    show("GET","http://ADDR/missing")
+    show("GET","http://ADDR/redirect")
+    show("GET","http://ADDR/nul")
+    show("GET","http://ADDR/badutf")
+    show("GET","http://ADDR/large")
+    show("GET","http://ADDR/chunked")
+    show("POST","http://ADDR/must-not-request")
+    show("GET","file:///must-not-read")
+    show("GET","http://username:secret@ADDR/must-not-request")
+    show("GET","http://ADDR/slow")
+    "#.replace("ADDR",&address.to_string());
+    fs::write(&source,script).unwrap();
+    let result=Command::new(env!("CARGO_BIN_EXE_otebis")).env("OTEBIS_RUSTC","__invalid_rustc_path__").current_dir(&dir.0).arg("pognali").arg(source).output().unwrap();
+    assert!(result.status.success(),"{}",String::from_utf8_lossy(&result.stderr));
+    let stdout=String::from_utf8_lossy(&result.stdout);
+    assert_eq!(stdout,"Привет\n12\n\npozovi: HTTP status 404\npozovi: HTTP status 302\npozovi: response is not NUL-free UTF-8 text\npozovi: response is not NUL-free UTF-8 text\npozovi: response exceeds 1 MiB\npozovi: response exceeds 1 MiB\npozovi: only GET is supported\npozovi: URL must use http:// or https://\npozovi: HTTP transport failed\npozovi: request timed out\n");
+    assert_eq!(server.join().unwrap(),["/ok","/empty","/missing","/redirect","/nul","/badutf","/large","/chunked","/slow"]);
+}

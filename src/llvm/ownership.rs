@@ -23,7 +23,7 @@ impl Ownership<'_> {
             TypedKind::Propagate {value,..} | TypedKind::ResultValue { payload:value,.. } => self.expression(value,value.ty.owns(),state)?,
             TypedKind::MakeString(value) | TypedKind::CloneString(value) | TypedKind::Length(value) | TypedKind::Unary(_,value) => self.expression(value,false,state)?,
             TypedKind::Binary(_,left,right) => { self.expression(left,false,state)?; self.expression(right,false,state)?; }
-            TypedKind::Concat(left,right) => {
+            TypedKind::Concat(left,right) | TypedKind::Http(left,right) => {
                 self.expression(left,false,state)?;
                 let mark=self.held.len();
                 if left.ty==Type::String { if let TypedKind::Var(id)=left.kind { self.held.push(id); } }

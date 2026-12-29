@@ -257,7 +257,7 @@ impl<'a> Parser<'a> {
             (Tag::Number, _) => ExprKind::Number(token.text.to_owned()),
             (Tag::Literal, _) => ExprKind::Text(decode_text(&token)?),
             (Tag::Word, "true" | "false") => ExprKind::Bool(token.text == "true"),
-            (Tag::Word, name) if !reserved(name) || matches!(name, "bazar" | "pizdec" | "String" | "len" | "clone" | "zaebis" | "ne_vyvez") => {
+            (Tag::Word, name) if !reserved(name) || matches!(name, "bazar" | "pizdec" | "String" | "len" | "clone" | "zaebis" | "ne_vyvez" | "pozovi") => {
                 if self.eat("(") {
                     let mut args = Vec::new();
                     while !self.eat(")") { args.push(self.expr(1)?); if self.eat(")") { break; } self.expect(",")?; }

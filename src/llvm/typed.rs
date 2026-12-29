@@ -24,7 +24,7 @@ pub struct TypedExpr { pub ty: Type, pub kind: TypedKind, pub offset: usize }
 pub enum TypedKind {
     I32(i32), I64(i64), F64(f64), Bool(bool), Text(String), Var(usize), MoveVar(usize),
     Unary(Unary, Box<TypedExpr>), Binary(Binary, Box<TypedExpr>, Box<TypedExpr>),
-    Call(String, Vec<TypedExpr>), ResultValue { success: bool, payload: Box<TypedExpr> }, Propagate {value:Box<TypedExpr>, caller_result:Type}, MakeString(Box<TypedExpr>), CloneString(Box<TypedExpr>), Concat(Box<TypedExpr>, Box<TypedExpr>), Length(Box<TypedExpr>), Bazar(Option<Box<TypedExpr>>), BazarFormat { format: String, args: Vec<TypedExpr> },
+    Call(String, Vec<TypedExpr>), ResultValue { success: bool, payload: Box<TypedExpr> }, Propagate {value:Box<TypedExpr>, caller_result:Type}, Http(Box<TypedExpr>,Box<TypedExpr>), MakeString(Box<TypedExpr>), CloneString(Box<TypedExpr>), Concat(Box<TypedExpr>, Box<TypedExpr>), Length(Box<TypedExpr>), Bazar(Option<Box<TypedExpr>>), BazarFormat { format: String, args: Vec<TypedExpr> },
 }
 #[derive(Clone)]
 struct Signature { params: Vec<Type>, result: Type }
@@ -76,7 +76,7 @@ impl<'a> Checker<'a> {
             ExprKind::Binary(op, _, _) if comparison(*op) || logical(*op) => Some(Type::Bool),
             ExprKind::Binary(Binary::Add, left, right) if self.hint(left).is_some_and(text_type) && self.hint(right).is_some_and(text_type) => Some(Type::String),
             ExprKind::Binary(_, left, right) => self.hint(left).or_else(|| self.hint(right)),
-            ExprKind::Call(name, _) => self.sigs.get(name).map(|x| x.result).or_else(|| match name.as_str() { "bazar" => Some(Type::Unit), "String" | "clone" => Some(Type::String), "len" => Some(Type::I64), _ => None }),
+            ExprKind::Call(name, _) => self.sigs.get(name).map(|x| x.result).or_else(|| match name.as_str() { "bazar" => Some(Type::Unit), "String" | "clone" => Some(Type::String), "len" => Some(Type::I64), "pozovi"=>Some(Type::Result(Atom::String,Atom::String)), _ => None }),
         }
     }
     fn expression(&mut self, expr: &Expr, expected: Option<Type>) -> Result<TypedExpr, ParseError> {
@@ -115,6 +115,12 @@ impl<'a> Checker<'a> {
                 let success=name=="zaebis";
                 let payload=self.expression(&args[0],Some(if success {ok.ty()} else {error.ty()}))?;
                 TypedExpr { ty,kind:TypedKind::ResultValue { success,payload:Box::new(payload) },offset }
+            }
+            ExprKind::Call(name, args) if name == "pozovi" => {
+                if args.len()!=2 { return Err(err(offset,"pozovi expects method and URL")); }
+                let method=self.expression(&args[0],None)?;let url=self.expression(&args[1],None)?;
+                if !text_type(method.ty)||!text_type(url.ty) {return Err(err(offset,"pozovi method and URL must be str or String"));}
+                TypedExpr {ty:Type::Result(Atom::String,Atom::String),kind:TypedKind::Http(Box::new(method),Box::new(url)),offset}
             }
             ExprKind::Call(name, args) if name == "String" => {
                 if args.len() != 1 { return Err(err(offset, "String expects one static str argument")); }
@@ -445,5 +451,18 @@ mod propagation_tests {
           ("koroche f()->Result<i32,str> {gaz a:Result<i32,bool> = zaebis(1); gaz b=a ti_pon; otebis zaebis(b)}\nkoroche main(){}", "error type mismatch"),
           ("koroche f()->Result<i32,str> {gaz a:Result<i32,str> = zaebis(1); gaz b=(a ti_pon)+1; otebis zaebis(b)}\nkoroche main(){}", "whole statement"),
         ] {let error=parse_and_check(src).unwrap_err(); assert!(error.message.contains(msg),"{src}: {}",error.message);}
+    }
+}
+
+#[cfg(test)]
+mod http_tests {
+    use super::*;
+    #[test]
+    fn pozovi_has_a_typed_owning_result_and_rejects_bad_args() {
+        let program=parse_and_check("gaz r=pozovi(\"GET\",\"http://127.0.0.1:1\")").unwrap();
+        assert_eq!(program.functions[0].locals,[Type::Result(Atom::String,Atom::String)]);
+        assert!(parse_and_check("gaz r=pozovi(42,\"url\")").unwrap_err().message.contains("str or String"));
+        assert!(parse_and_check("gaz r=pozovi(\"GET\")").unwrap_err().message.contains("method and URL"));
+        assert!(parse_and_check("koroche move(s:String)=s\ngaz s=String(\"GET\"); gaz r=pozovi(s,move(s))").unwrap_err().message.contains("earlier operand"));
     }
 }
