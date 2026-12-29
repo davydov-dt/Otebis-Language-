@@ -1,0 +1,208 @@
+//! Semantic checking and typed intermediate tree, independent of rustc.
+use super::syntax::{self, *};
+use crate::parser::ParseError;
+use std::collections::HashMap;
+
+#[derive(Debug, Clone)]
+pub struct TypedProgram { pub functions: Vec<TypedFunction> }
+#[derive(Debug, Clone)]
+pub struct TypedFunction {
+    pub name: String, pub params: Vec<Type>, pub result: Type, pub locals: Vec<Type>, pub body: Vec<TypedStmt>,
+}
+#[derive(Debug, Clone)]
+pub enum TypedStmt { Let(usize, TypedExpr), Assign(usize, TypedExpr), Return(Option<TypedExpr>), Expr(TypedExpr) }
+#[derive(Debug, Clone)]
+pub struct TypedExpr { pub ty: Type, pub kind: TypedKind, pub offset: usize }
+#[derive(Debug, Clone)]
+pub enum TypedKind {
+    I32(i32), I64(i64), F64(f64), Bool(bool), Text(String), Var(usize),
+    Unary(Unary, Box<TypedExpr>), Binary(Binary, Box<TypedExpr>, Box<TypedExpr>),
+    Call(String, Vec<TypedExpr>), Bazar(Option<Box<TypedExpr>>),
+}
+#[derive(Clone)]
+struct Signature { params: Vec<Type>, result: Type }
+#[derive(Clone, Copy)]
+struct Local { id: usize, ty: Type, mutable: bool }
+struct Checker<'a> { sigs: &'a HashMap<String, Signature>, vars: Vec<HashMap<String,Local>>, locals: Vec<Type>, result: Type }
+
+fn err(offset: usize, message: impl Into<String>) -> ParseError { ParseError { offset, message: message.into() } }
+fn numeric(t: Type) -> bool { matches!(t, Type::I32 | Type::I64 | Type::F64) }
+fn comparison(op: Binary) -> bool { matches!(op, Binary::Eq | Binary::Ne | Binary::Lt | Binary::Le | Binary::Gt | Binary::Ge) }
+fn logical(op: Binary) -> bool { matches!(op, Binary::And | Binary::Or) }
+fn type_hint_number(text: &str) -> Option<Type> {
+    if text.ends_with("i32") { Some(Type::I32) }
+    else if text.ends_with("i64") { Some(Type::I64) }
+    else if text.ends_with("f64") || text.contains(['.', 'e', 'E']) { Some(Type::F64) }
+    else { None }
+}
+fn numeric_literal(text: &str, negative: bool, expected: Option<Type>, offset: usize) -> Result<TypedExpr, ParseError> {
+    let ty = type_hint_number(text).or(expected.filter(|t| numeric(*t))).unwrap_or(Type::I32);
+    let mut value = text.trim_end_matches(if text.ends_with("i32") { "i32" } else if text.ends_with("i64") { "i64" } else if text.ends_with("f64") { "f64" } else { "\0" }).replace('_', "");
+    if negative { value.insert(0, '-'); }
+    let invalid = || err(offset, format!("invalid or out-of-range {} literal `{value}`", ty.name()));
+    let kind = match ty {
+        Type::I32 => TypedKind::I32(value.parse().map_err(|_| invalid())?),
+        Type::I64 => TypedKind::I64(value.parse().map_err(|_| invalid())?),
+        Type::F64 => { let n: f64 = value.parse().map_err(|_| invalid())?; if !n.is_finite() { return Err(invalid()); } TypedKind::F64(n) }
+        _ => unreachable!(),
+    };
+    Ok(TypedExpr { ty, kind, offset })
+}
+
+impl<'a> Checker<'a> {
+    fn add_var(&mut self, name: String, ty: Type, mutable: bool) -> Local {
+        let local = Local { id: self.locals.len(), ty, mutable };
+        self.locals.push(ty);
+        self.vars.last_mut().expect("scope").insert(name, local);
+        local
+    }
+    fn lookup(&self, name: &str, offset: usize) -> Result<Local, ParseError> {
+        self.vars.iter().rev().find_map(|s| s.get(name).copied()).ok_or_else(|| err(offset, format!("unknown variable `{name}`")))
+    }
+    fn hint(&self, expr: &Expr) -> Option<Type> {
+        match &expr.kind {
+            ExprKind::Number(text) => type_hint_number(text), ExprKind::Bool(_) => Some(Type::Bool), ExprKind::Text(_) => Some(Type::Str),
+            ExprKind::Var(name) => self.lookup(name, expr.offset).ok().map(|x| x.ty),
+            ExprKind::Unary(Unary::Not, _) => Some(Type::Bool), ExprKind::Unary(Unary::Neg, inner) => self.hint(inner),
+            ExprKind::Binary(op, _, _) if comparison(*op) || logical(*op) => Some(Type::Bool),
+            ExprKind::Binary(_, left, right) => self.hint(left).or_else(|| self.hint(right)),
+            ExprKind::Call(name, _) => self.sigs.get(name).map(|x| x.result).or_else(|| if name == "bazar" { Some(Type::Unit) } else { None }),
+        }
+    }
+    fn expression(&mut self, expr: &Expr, expected: Option<Type>) -> Result<TypedExpr, ParseError> {
+        let offset = expr.offset;
+        let typed = match &expr.kind {
+            ExprKind::Number(text) => numeric_literal(text, false, expected, offset)?,
+            ExprKind::Bool(value) => TypedExpr { ty: Type::Bool, kind: TypedKind::Bool(*value), offset },
+            ExprKind::Text(text) => {
+                if text.contains('\0') { return Err(err(offset, "native str cannot contain embedded NUL; it is static NUL-terminated text")); }
+                TypedExpr { ty: Type::Str, kind: TypedKind::Text(text.clone()), offset }
+            }
+            ExprKind::Var(name) => { let var = self.lookup(name, offset)?; TypedExpr { ty: var.ty, kind: TypedKind::Var(var.id), offset } }
+            ExprKind::Unary(Unary::Neg, inner) if matches!(inner.kind, ExprKind::Number(_)) => {
+                let ExprKind::Number(text) = &inner.kind else { unreachable!() };
+                numeric_literal(text, true, expected, offset)?
+            }
+            ExprKind::Unary(op, inner) => {
+                let value = self.expression(inner, if *op == Unary::Not { Some(Type::Bool) } else { expected })?;
+                if (*op == Unary::Neg && !numeric(value.ty)) || (*op == Unary::Not && value.ty != Type::Bool) {
+                    return Err(err(offset, format!("invalid unary operator for {}", value.ty.name())));
+                }
+                TypedExpr { ty: value.ty, kind: TypedKind::Unary(*op, Box::new(value)), offset }
+            }
+            ExprKind::Binary(op, left, right) => {
+                let operand_type = if logical(*op) { Some(Type::Bool) }
+                    else { self.hint(left).or_else(|| self.hint(right)).or(expected.filter(|t| !comparison(*op) && numeric(*t))) };
+                let lhs = self.expression(left, operand_type)?;
+                let rhs = self.expression(right, Some(lhs.ty))?;
+                self.binary(*op, lhs, rhs, offset)?
+            }
+            ExprKind::Call(name, args) if name == "bazar" => {
+                if args.len() > 1 { return Err(err(offset, "native bazar currently accepts one value or no arguments; formatted calls are a future feature")); }
+                let value = args.first().map(|arg| self.expression(arg, None)).transpose()?;
+                if value.as_ref().is_some_and(|x| x.ty == Type::Unit) { return Err(err(offset, "bazar cannot print a unit value")); }
+                TypedExpr { ty: Type::Unit, kind: TypedKind::Bazar(value.map(Box::new)), offset }
+            }
+            ExprKind::Call(name, args) => {
+                let sig = self.sigs.get(name).cloned().ok_or_else(|| err(offset, format!("unknown native function `{name}`")))?;
+                if args.len() != sig.params.len() { return Err(err(offset, format!("`{name}` expects {} argument(s), found {}", sig.params.len(), args.len()))); }
+                let args = args.iter().zip(sig.params).map(|(arg, ty)| self.expression(arg, Some(ty))).collect::<Result<_,_>>()?;
+                TypedExpr { ty: sig.result, kind: TypedKind::Call(name.clone(), args), offset }
+            }
+        };
+        if let Some(expected) = expected {
+            if expected != typed.ty { return Err(err(offset, format!("expected {}, found {}", expected.name(), typed.ty.name()))); }
+        }
+        Ok(typed)
+    }
+    fn binary(&self, op: Binary, lhs: TypedExpr, rhs: TypedExpr, offset: usize) -> Result<TypedExpr, ParseError> {
+        let ty = lhs.ty;
+        let valid = lhs.ty == rhs.ty && if logical(op) { ty == Type::Bool }
+            else if matches!(op, Binary::Eq | Binary::Ne) { numeric(ty) || ty == Type::Bool } else { numeric(ty) };
+        if !valid { return Err(err(offset, format!("operator {op:?} cannot combine {} and {}", lhs.ty.name(), rhs.ty.name()))); }
+        Ok(TypedExpr { ty: if comparison(op) || logical(op) { Type::Bool } else { ty }, kind: TypedKind::Binary(op, Box::new(lhs), Box::new(rhs)), offset })
+    }
+    fn statement(&mut self, stmt: &Stmt) -> Result<TypedStmt, ParseError> {
+        let offset = stmt.offset;
+        Ok(match &stmt.kind {
+            StmtKind::Let { name, mutable, annotation, value } => {
+                let value = self.expression(value, *annotation)?;
+                if value.ty == Type::Unit { return Err(err(offset, "a variable cannot store unit type")); }
+                let id = self.add_var(name.clone(), value.ty, *mutable).id;
+                TypedStmt::Let(id, value)
+            }
+            StmtKind::Assign { name, op, value } => {
+                let var = self.lookup(name, offset)?;
+                if !var.mutable { return Err(err(offset, format!("`{name}` is immutable; declare `gaz v_pol` to permit assignment"))); }
+                let value = self.expression(value, Some(var.ty))?;
+                let value = if let Some(op) = op { self.binary(*op, TypedExpr { ty: var.ty, kind: TypedKind::Var(var.id), offset }, value, offset)? } else { value };
+                TypedStmt::Assign(var.id, value)
+            }
+            StmtKind::Return(value) => {
+                let value = value.as_ref().map(|value| self.expression(value, Some(self.result))).transpose()?;
+                if value.is_none() && self.result != Type::Unit { return Err(err(offset, format!("otebis must return {}", self.result.name()))); }
+                TypedStmt::Return(value)
+            }
+            StmtKind::Expr(expr) => TypedStmt::Expr(self.expression(expr, None)?),
+        })
+    }
+}
+
+pub fn check_program(program: &Program) -> Result<TypedProgram, ParseError> {
+    let mut sigs = HashMap::new();
+    for f in &program.functions {
+        let params: Vec<_> = f.params.iter().map(|(_, ty)| *ty).collect();
+        if params.contains(&Type::Unit) { return Err(err(f.offset, "unit is not a valid parameter type")); }
+        if sigs.insert(f.name.clone(), Signature { params, result: f.result }).is_some() { return Err(err(f.offset, format!("duplicate function `{}`", f.name))); }
+    }
+    let main = sigs.get("main").ok_or_else(|| err(0, "native program needs `koroche main()`"))?;
+    if !main.params.is_empty() || !matches!(main.result, Type::Unit | Type::I32) { return Err(err(0, "main must have no arguments and return () or i32")); }
+    let mut functions = Vec::new();
+    for f in &program.functions {
+        let mut checker = Checker { sigs: &sigs, vars: vec![HashMap::new()], locals: Vec::new(), result: f.result };
+        for (name, ty) in &f.params {
+            if checker.vars[0].contains_key(name) { return Err(err(f.offset, format!("duplicate parameter `{name}`"))); }
+            checker.add_var(name.clone(), *ty, false);
+        }
+        let mut body = Vec::new();
+        let mut returned = false;
+        for stmt in &f.body {
+            if returned { return Err(err(stmt.offset, "statement is unreachable after otebis")); }
+            let typed = checker.statement(stmt)?;
+            returned = matches!(typed, TypedStmt::Return(_));
+            body.push(typed);
+        }
+        if !returned && f.result != Type::Unit { return Err(err(f.offset, format!("function `{}` does not return {}", f.name, f.result.name()))); }
+        functions.push(TypedFunction { name: f.name.clone(), params: sigs[&f.name].params.clone(), result: f.result, locals: checker.locals, body });
+    }
+    Ok(TypedProgram { functions })
+}
+
+pub fn parse_and_check(source: &str) -> Result<TypedProgram, ParseError> { check_program(&syntax::parse_program(source)?) }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn infers_literals_and_checks_function_arguments() {
+        let p = parse_and_check("koroche twice(n:i64)->i64 { otebis n*2; } koroche main(){ gaz x:i64 = twice(21); bazar(x); }").unwrap();
+        assert_eq!(p.functions[0].locals, [Type::I64]);
+        assert_eq!(p.functions[1].locals, [Type::I64]);
+    }
+    #[test]
+    fn rejects_mutability_type_range_and_undefined_errors() {
+        for (s, msg) in [
+            ("gaz x = 1; x = 2;", "immutable"),
+            ("gaz x:i32 = true;", "expected i32, found bool"),
+            ("gaz x = 2147483648;", "out-of-range"),
+            ("bazar(unknown);", "unknown variable"),
+            ("bazar(\"hello\\0there\");", "embedded NUL"),
+        ] { let program = format!("koroche main() {{ {s} }}"); assert!(parse_and_check(&program).unwrap_err().message.contains(msg), "{program}"); }
+        assert!(parse_and_check("koroche main() { gaz min:i32 = -2147483648; bazar(min); }").is_ok());
+    }
+    #[test]
+    fn checks_return_signatures() {
+        assert!(parse_and_check("koroche f()->i32 {} koroche main(){}").unwrap_err().message.contains("does not return"));
+        assert!(parse_and_check("koroche f(n:i32)->i32 { otebis n; } koroche main(){ bazar(f(true)); }").is_err());
+    }
+}

@@ -3,3 +3,5 @@
 mod tokens;
 
 pub mod syntax;
+
+pub mod typed;
