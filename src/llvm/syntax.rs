@@ -13,7 +13,7 @@ pub enum Binary { Add, Sub, Mul, Div, Rem, Eq, Ne, Lt, Le, Gt, Ge, And, Or }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unary { Neg, Not }
 #[derive(Debug, Clone, PartialEq)]
-pub struct Expr { pub offset: usize, pub kind: ExprKind }
+pub struct Expr { pub offset: usize, pub kind: ExprKind, height: usize }
 #[derive(Debug, Clone, PartialEq)]
 pub enum ExprKind {
     Number(String), Bool(bool), Text(String), Var(String),
@@ -203,7 +203,9 @@ impl<'a> Parser<'a> {
                 p.take();
                 let offset = lhs.offset;
                 let rhs = p.expr(precedence + 1)?;
-                lhs = Expr { offset, kind: ExprKind::Binary(op, Box::new(lhs), Box::new(rhs)) };
+                let height = lhs.height.max(rhs.height) + 1;
+                if height > MAX_RECURSION { return Err(p.error("native expression tree exceeds 128 levels")); }
+                lhs = Expr { offset, kind: ExprKind::Binary(op, Box::new(lhs), Box::new(rhs)), height };
             }
             Ok(lhs)
         })
@@ -225,7 +227,13 @@ impl<'a> Parser<'a> {
             }
             _ => return Err(ParseError { offset, message: format!("unsupported native LLVM expression starting at `{}`", token.text) }),
         };
-        Ok(Expr { offset, kind })
+        let height = match &kind {
+            ExprKind::Unary(_, value) => value.height + 1,
+            ExprKind::Call(_, args) => args.iter().map(|arg| arg.height).max().unwrap_or(0) + 1,
+            _ => 1,
+        };
+        if height > MAX_RECURSION { return Err(self.error("native expression tree exceeds 128 levels")); }
+        Ok(Expr { offset, kind, height })
     }
 }
 
@@ -285,6 +293,12 @@ mod tests {
         let p = parse_program("koroche square(x:i32) = x*x\n bazar(square(4))").unwrap();
         assert!(p.functions[0].infer_result);
         assert!(matches!(p.functions[0].body[0].kind, StmtKind::Return(Some(_))));
+    }
+    #[test]
+    fn long_left_associative_expressions_cannot_overflow_checker_stack() {
+        let source = format!("gaz x = 1{}\n", "+ 1".repeat(10_000));
+        let error = parse_program(&source).unwrap_err();
+        assert!(error.message.contains("expression tree"));
     }
     #[test]
     fn diagnoses_unsupported_syntax() {
