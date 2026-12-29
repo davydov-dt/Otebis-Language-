@@ -28,7 +28,7 @@ def run_case(source,expected):
             if '__asan_report_' not in instrumented.read_text():
                 raise RuntimeError('ASan instrumentation was not inserted')
             subprocess.run([llc, '-filetype=obj', '-relocation-model=pic', '-'+level.replace('O','O='), instrumented, '-o', obj], check=True)
-            subprocess.run([cc, '-fsanitize=address', '-no-pie', obj, ROOT/'tests/alloc_tracker.c', '-Wl,--wrap=malloc,--wrap=free', '-o', exe], check=True)
+            subprocess.run([cc, '-fsanitize=address', '-no-pie', obj, ROOT/'tests/alloc_tracker.c', '-Wl,--wrap=malloc,--wrap=free,--wrap=realloc', '-o', exe], check=True)
             env = dict(os.environ, ASAN_OPTIONS='detect_leaks=0:halt_on_error=1')
             out = subprocess.run([exe], env=env, capture_output=True, text=True)
             if out.returncode:
