@@ -17,6 +17,8 @@ fn keyword(word: &str) -> Option<&'static str> {
         "dalshe" => "continue",
         "itd" => "..=",
         "razberi" => "match",
+        "zaebis" => "Ok",
+        "ne_vyvez" => "Err",
         _ => return None,
     })
 }
@@ -27,10 +29,19 @@ fn keyword(word: &str) -> Option<&'static str> {
 pub fn lower(source: &str) -> Result<String, ParseError> {
     let tree = parse(source)?;
     let mut output = String::with_capacity(source.len());
-    for token in &tree.tokens {
+    for (index, token) in tree.tokens.iter().enumerate() {
         let text = token.text(source);
         output.push_str(if token.kind == Kind::Identifier {
-            keyword(text).unwrap_or(text)
+            // Bare `otebis zaebis;` is the success-return shorthand for a
+            // unit function. Result-producing functions spell `zaebis(value)`.
+            let previous = tree.tokens[..index].iter().rev().find(|t| t.kind != Kind::Trivia);
+            let next = tree.tokens[index + 1..].iter().find(|t| t.kind != Kind::Trivia);
+            if text == "zaebis" && previous.is_some_and(|t| t.text(source) == "otebis")
+                && next.is_some_and(|t| matches!(t.text(source), ";" | "}")) {
+                "()"
+            } else {
+                keyword(text).unwrap_or(text)
+            }
         } else {
             text
         });
@@ -68,6 +79,12 @@ mod tests {
     #[test]
     fn lowers_razberi_patterns() {
         assert_eq!(lower("razberi n { 0 => 10, _ => 5 }").unwrap(), "match n { 0 => 10, _ => 5 }");
+    }
+
+    #[test]
+    fn lowers_result_constructors_and_unit_return() {
+        assert_eq!(lower("otebis zaebis(42); otebis ne_vyvez(\"oops\"); otebis /* done */ zaebis;").unwrap(),
+                   "return Ok(42); return Err(\"oops\"); return /* done */ ();");
     }
 
     #[test]
