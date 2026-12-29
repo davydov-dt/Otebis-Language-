@@ -3,3 +3,5 @@
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub mod lexer;
+
+pub mod parser;
