@@ -5,6 +5,7 @@ mod tokens;
 pub mod syntax;
 
 pub mod typed;
+mod ownership;
 
 pub mod ir;
 

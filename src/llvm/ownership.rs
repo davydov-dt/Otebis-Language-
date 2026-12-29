@@ -1,0 +1,86 @@
+//! Conservative, structured definite ownership for the native String subset.
+//! No references/borrow lifetime escape; only synchronous built-in read operations.
+use super::{syntax::Type, typed::{TypedExpr, TypedFunction, TypedKind, TypedStmt}};
+use crate::parser::ParseError;
+use std::collections::HashSet;
+
+#[derive(Clone, Default)]
+struct State { visible: HashSet<usize>, live: HashSet<usize> }
+struct Ownership<'a> { locals: &'a [Type], loop_outer: Vec<HashSet<usize>> }
+impl Ownership<'_> {
+    fn error(expr: &TypedExpr, message: &str) -> ParseError { ParseError { offset: expr.offset, message: message.into() } }
+    fn expression(&mut self, expr: &mut TypedExpr, consume: bool, state: &mut State) -> Result<(), ParseError> {
+        match &mut expr.kind {
+            TypedKind::Var(id) if expr.ty == Type::String => {
+                let id = *id;
+                if !state.live.contains(&id) { return Err(Self::error(expr, "use of moved String; clone before moving it or reinitialize a mutable variable")); }
+                if consume {
+                    if self.loop_outer.iter().any(|outer| outer.contains(&id)) { return Err(Self::error(expr, "moving an outer String inside a loop is not supported; use clone instead")); }
+                    state.live.remove(&id); expr.kind = TypedKind::MoveVar(id);
+                }
+            }
+            TypedKind::MakeString(value) | TypedKind::CloneString(value) | TypedKind::Length(value) | TypedKind::Unary(_,value) => self.expression(value,false,state)?,
+            TypedKind::Binary(_,left,right) | TypedKind::Concat(left,right) => { self.expression(left,false,state)?; self.expression(right,false,state)?; }
+            TypedKind::Call(_,args) | TypedKind::BazarFormat { args,.. } => { for arg in args { self.expression(arg,false,state)?; } }
+            TypedKind::Bazar(value) => { if let Some(value) = value { self.expression(value,false,state)?; } }
+            _ => {}
+        }
+        Ok(())
+    }
+    fn block(&mut self, body: &mut [TypedStmt], state: &mut State) -> Result<(), ParseError> {
+        let outer = state.visible.clone();
+        for stmt in body {
+            match stmt {
+                TypedStmt::Let(id, expression) | TypedStmt::Assign(id, expression) => {
+                    self.expression(expression, self.locals[*id] == Type::String, state)?;
+                    if self.locals[*id] == Type::String { state.visible.insert(*id); state.live.insert(*id); }
+                }
+                TypedStmt::Return(value) => { if let Some(value) = value { self.expression(value,value.ty==Type::String,state)?; } }
+                TypedStmt::Expr(value) | TypedStmt::Panic(value) => self.expression(value,false,state)?,
+                TypedStmt::If { condition, then_body, else_body, .. } => {
+                    self.expression(condition,false,state)?;
+                    let mut a=state.clone(); let mut b=state.clone();
+                    self.block(then_body,&mut a)?; self.block(else_body,&mut b)?;
+                    state.live = a.live.intersection(&b.live).copied().collect();
+                }
+                TypedStmt::While { condition, body } => {
+                    self.expression(condition,false,state)?;
+                    self.loop_outer.push(state.visible.clone()); let mut inner=state.clone();
+                    self.block(body,&mut inner)?; self.loop_outer.pop();
+                }
+                TypedStmt::For { start,end,body,.. } => {
+                    self.expression(start,false,state)?; self.expression(end,false,state)?;
+                    self.loop_outer.push(state.visible.clone()); let mut inner=state.clone();
+                    self.block(body,&mut inner)?; self.loop_outer.pop();
+                }
+                TypedStmt::Break | TypedStmt::Continue => {}
+            }
+        }
+        state.visible=outer; state.live.retain(|id| state.visible.contains(id));
+        Ok(())
+    }
+}
+
+pub fn check(function: &mut TypedFunction) -> Result<(), ParseError> {
+    let mut state=State::default();
+    for (id,ty) in function.params.iter().enumerate() {
+        if *ty==Type::String { state.visible.insert(id); state.live.insert(id); }
+    }
+    Ownership { locals: &function.locals, loop_outer: Vec::new() }.block(&mut function.body,&mut state)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::llvm::typed::parse_and_check;
+    #[test]
+    fn rejects_use_after_move_even_on_conditional_path() {
+        for source in [
+            "gaz a=String(\"a\"); gaz b=a; bazar(a)",
+            "gaz a=String(\"a\"); esli true { gaz b=a } bazar(a)",
+            "gaz a=String(\"a\"); gaz b=a; bazar(\"{a}\")",
+            "gaz a=String(\"a\"); gaz b=a; bazar(clone(a))",
+        ] { assert!(parse_and_check(source).unwrap_err().message.contains("moved String"), "{source}"); }
+        assert!(parse_and_check("gaz a=String(\"a\"); poka true { gaz b=a; hvatit }").unwrap_err().message.contains("outer String"));
+        assert!(parse_and_check("gaz v_pol a=String(\"a\"); esli true { gaz b=a } a=String(\"new\"); bazar(a)").is_ok());
+    }
+}

@@ -21,7 +21,7 @@ impl TypedStmt { fn terminates(&self) -> bool { matches!(self, Self::Return(_) |
 pub struct TypedExpr { pub ty: Type, pub kind: TypedKind, pub offset: usize }
 #[derive(Debug, Clone)]
 pub enum TypedKind {
-    I32(i32), I64(i64), F64(f64), Bool(bool), Text(String), Var(usize),
+    I32(i32), I64(i64), F64(f64), Bool(bool), Text(String), Var(usize), MoveVar(usize),
     Unary(Unary, Box<TypedExpr>), Binary(Binary, Box<TypedExpr>, Box<TypedExpr>),
     Call(String, Vec<TypedExpr>), MakeString(Box<TypedExpr>), CloneString(Box<TypedExpr>), Concat(Box<TypedExpr>, Box<TypedExpr>), Length(Box<TypedExpr>), Bazar(Option<Box<TypedExpr>>), BazarFormat { format: String, args: Vec<TypedExpr> },
 }
@@ -205,13 +205,11 @@ impl<'a> Checker<'a> {
             StmtKind::Let { name, mutable, annotation, value } => {
                 let value = self.expression(value, *annotation)?;
                 if value.ty == Type::Unit { return Err(err(offset, "a variable cannot store unit type")); }
-                if value.ty == Type::String && matches!(value.kind, TypedKind::Var(_)) { return Err(err(offset, "moving String is not supported yet; construct a new String")); }
                 let id = self.add_var(name.clone(), value.ty, *mutable).id;
                 TypedStmt::Let(id, value)
             }
             StmtKind::Assign { name, op, value } => {
                 let var = self.lookup(name, offset)?;
-                if var.ty == Type::String { return Err(err(offset, "assigning String is not supported yet")); }
                 if !var.mutable { return Err(err(offset, format!("`{name}` is immutable; declare `gaz v_pol` to permit assignment"))); }
                 let value = self.expression(value, Some(var.ty))?;
                 let value = if let Some(op) = op { self.binary(*op, TypedExpr { ty: var.ty, kind: TypedKind::Var(var.id), offset }, value, offset)? } else { value };
@@ -308,7 +306,9 @@ pub fn check_program(program: &Program) -> Result<TypedProgram, ParseError> {
         let mut checker = function_checker(f, &sigs, signature.result)?;
         let (body, returned) = checker.block(&f.body, false)?;
         if !returned && signature.result != Type::Unit { return Err(err(f.offset, format!("function `{}` does not return {}", f.name, signature.result.name()))); }
-        functions.push(TypedFunction { name: f.name.clone(), params: signature.params.clone(), result: signature.result, locals: checker.locals, body });
+        let mut function = TypedFunction { name: f.name.clone(), params: signature.params.clone(), result: signature.result, locals: checker.locals, body };
+        super::ownership::check(&mut function)?;
+        functions.push(function);
     }
     Ok(TypedProgram { functions })
 }
@@ -382,8 +382,8 @@ mod string_tests {
     #[test]
     fn owned_string_rejects_unsupported_aliases_and_escapes() {
         for (src,msg) in [
-            ("gaz a=String(\"a\"); gaz b=a", "moving String"),
-            ("gaz v_pol a=String(\"a\"); a=String(\"b\")", "assigning String"),
+            ("gaz a=String(\"a\"); gaz b=a; bazar(a)", "moved String"),
+            ("gaz a=String(\"a\"); a=String(\"b\")", "immutable"),
             ("koroche f(s:String){}\nkoroche main(){}", "parameters and returns"),
             ("koroche f()=String(\"a\")\nkoroche main(){}", "String returns"),
             ("gaz a=String(42)", "expected str"),

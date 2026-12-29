@@ -117,6 +117,10 @@ impl<'a> FunctionEmitter<'a> {
             TypedKind::I32(n) => literal(n.to_string()), TypedKind::I64(n) => literal(n.to_string()),
             TypedKind::F64(n) => literal(format!("0x{:016X}", n.to_bits())), TypedKind::Bool(b) => literal(b.to_string()),
             TypedKind::Text(s) => literal(self.module.text(s)), TypedKind::Var(id) => self.load(*id, ty),
+            TypedKind::MoveVar(id) => {
+                let mut value=self.load(*id, ty);
+                self.inst(format!("store ptr null, ptr %local{id}")); value.temporary=true; value
+            }
             TypedKind::Unary(op, inner) => {
                 let value = self.expr(inner);
                 let code = match (op, ty) { (Unary::Neg, Type::F64) => format!("fneg double {}", value.operand), (Unary::Neg, _) => format!("sub {} 0, {}", ir_type(ty), value.operand), (Unary::Not, _) => format!("xor i1 {}, true", value.operand) };
@@ -159,7 +163,11 @@ impl<'a> FunctionEmitter<'a> {
     fn stmt(&mut self, stmt: &TypedStmt) {
         match stmt {
             TypedStmt::Let(id, expression) => { let v = self.expr(expression); self.store(*id, &v); if v.ty == Type::String { self.scopes.last_mut().unwrap().push(*id); } }
-            TypedStmt::Assign(id, expression) => { let v = self.expr(expression); self.store(*id, &v); }
+            TypedStmt::Assign(id, expression) => {
+                let v = self.expr(expression);
+                if v.ty==Type::String { let previous=self.load(*id, Type::String); self.inst(format!("call void @free(ptr {})", previous.operand)); }
+                self.store(*id, &v);
+            }
             TypedStmt::Expr(expression) => { let v = self.expr(expression); self.release(&v); }
             TypedStmt::Panic(message) => {
                 self.expr(message);

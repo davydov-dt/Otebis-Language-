@@ -299,3 +299,27 @@ fn llvm_string_concat_and_clone_preserve_independent_values() {
     assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
     assert_eq!(String::from_utf8_lossy(&result.stdout), "Привет, Привет!\nПривет\nПривет\n27\nok\ntemporary\n");
 }
+
+#[test]
+fn llvm_string_ownership_moves_reassignment_and_self_move() {
+    if !llvm_tools_available() { return; }
+    let dir = TestDir::new(); let source = dir.0.join("moves.ot");
+    fs::write(&source, r#"gaz v_pol a=String("first")
+    gaz b=a
+    a=String("second")
+    a=a
+    gaz v_pol c=String("third")
+    c=a
+    a=String("fourth")
+    bazar("{b} {c} {a}")
+    kruti i in 1 itd 3 {
+       gaz t=String("loop")
+       gaz u=t
+       esli i==2 { dalshe }
+       bazar(u)
+    }
+    esli true { gaz q=b; bazar(q) }"#).unwrap();
+    let result=Command::new(env!("CARGO_BIN_EXE_otebis")).current_dir(&dir.0).arg("pognali").arg(source).output().unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    assert_eq!(String::from_utf8_lossy(&result.stdout), "first second fourth\nloop\nloop\nfirst\n");
+}
