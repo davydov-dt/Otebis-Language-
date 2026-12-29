@@ -23,7 +23,7 @@ pub struct TypedExpr { pub ty: Type, pub kind: TypedKind, pub offset: usize }
 pub enum TypedKind {
     I32(i32), I64(i64), F64(f64), Bool(bool), Text(String), Var(usize),
     Unary(Unary, Box<TypedExpr>), Binary(Binary, Box<TypedExpr>, Box<TypedExpr>),
-    Call(String, Vec<TypedExpr>), MakeString(Box<TypedExpr>), Length(Box<TypedExpr>), Bazar(Option<Box<TypedExpr>>), BazarFormat { format: String, args: Vec<TypedExpr> },
+    Call(String, Vec<TypedExpr>), MakeString(Box<TypedExpr>), CloneString(Box<TypedExpr>), Concat(Box<TypedExpr>, Box<TypedExpr>), Length(Box<TypedExpr>), Bazar(Option<Box<TypedExpr>>), BazarFormat { format: String, args: Vec<TypedExpr> },
 }
 #[derive(Clone)]
 struct Signature { params: Vec<Type>, result: Type }
@@ -32,6 +32,7 @@ struct Local { id: usize, ty: Type, mutable: bool }
 struct Checker<'a> { sigs: &'a HashMap<String, Signature>, vars: Vec<HashMap<String,Local>>, locals: Vec<Type>, result: Type, loop_depth: usize }
 
 fn err(offset: usize, message: impl Into<String>) -> ParseError { ParseError { offset, message: message.into() } }
+fn text_type(t: Type) -> bool { matches!(t, Type::Str | Type::String) }
 fn numeric(t: Type) -> bool { matches!(t, Type::I32 | Type::I64 | Type::F64) }
 fn comparison(op: Binary) -> bool { matches!(op, Binary::Eq | Binary::Ne | Binary::Lt | Binary::Le | Binary::Gt | Binary::Ge) }
 fn logical(op: Binary) -> bool { matches!(op, Binary::And | Binary::Or) }
@@ -71,8 +72,9 @@ impl<'a> Checker<'a> {
             ExprKind::Var(name) => self.lookup(name, expr.offset).ok().map(|x| x.ty),
             ExprKind::Unary(Unary::Not, _) => Some(Type::Bool), ExprKind::Unary(Unary::Neg, inner) => self.hint(inner),
             ExprKind::Binary(op, _, _) if comparison(*op) || logical(*op) => Some(Type::Bool),
+            ExprKind::Binary(Binary::Add, left, right) if self.hint(left).is_some_and(text_type) && self.hint(right).is_some_and(text_type) => Some(Type::String),
             ExprKind::Binary(_, left, right) => self.hint(left).or_else(|| self.hint(right)),
-            ExprKind::Call(name, _) => self.sigs.get(name).map(|x| x.result).or_else(|| match name.as_str() { "bazar" => Some(Type::Unit), "String" => Some(Type::String), "len" => Some(Type::I64), _ => None }),
+            ExprKind::Call(name, _) => self.sigs.get(name).map(|x| x.result).or_else(|| match name.as_str() { "bazar" => Some(Type::Unit), "String" | "clone" => Some(Type::String), "len" => Some(Type::I64), _ => None }),
         }
     }
     fn expression(&mut self, expr: &Expr, expected: Option<Type>) -> Result<TypedExpr, ParseError> {
@@ -99,13 +101,18 @@ impl<'a> Checker<'a> {
             ExprKind::Binary(op, left, right) => {
                 let operand_type = if logical(*op) { Some(Type::Bool) }
                     else { self.hint(left).or_else(|| self.hint(right)).or(expected.filter(|t| !comparison(*op) && numeric(*t))) };
-                let lhs = self.expression(left, operand_type)?;
-                let rhs = self.expression(right, Some(lhs.ty))?;
+                let text_add = *op == Binary::Add && (self.hint(left).is_some_and(text_type) || self.hint(right).is_some_and(text_type));
+                let lhs = self.expression(left, if text_add { None } else { operand_type })?;
+                let rhs = self.expression(right, if text_add { None } else { Some(lhs.ty) })?;
                 self.binary(*op, lhs, rhs, offset)?
             }
             ExprKind::Call(name, args) if name == "String" => {
                 if args.len() != 1 { return Err(err(offset, "String expects one static str argument")); }
                 TypedExpr { ty: Type::String, kind: TypedKind::MakeString(Box::new(self.expression(&args[0], Some(Type::Str))?)), offset }
+            }
+            ExprKind::Call(name, args) if name == "clone" => {
+                if args.len() != 1 { return Err(err(offset, "clone expects one String argument")); }
+                TypedExpr { ty: Type::String, kind: TypedKind::CloneString(Box::new(self.expression(&args[0], Some(Type::String))?)), offset }
             }
             ExprKind::Call(name, args) if name == "len" => {
                 if args.len() != 1 { return Err(err(offset, "len expects one text argument")); }
@@ -171,6 +178,9 @@ impl<'a> Checker<'a> {
     }
     fn binary(&self, op: Binary, lhs: TypedExpr, rhs: TypedExpr, offset: usize) -> Result<TypedExpr, ParseError> {
         let ty = lhs.ty;
+        if op == Binary::Add && text_type(ty) && text_type(rhs.ty) {
+            return Ok(TypedExpr { ty: Type::String, kind: TypedKind::Concat(Box::new(lhs), Box::new(rhs)), offset });
+        }
         let valid = lhs.ty == rhs.ty && if logical(op) { ty == Type::Bool }
             else if matches!(op, Binary::Eq | Binary::Ne) { numeric(ty) || ty == Type::Bool } else { numeric(ty) };
         if !valid { return Err(err(offset, format!("operator {op:?} cannot combine {} and {}", lhs.ty.name(), rhs.ty.name()))); }

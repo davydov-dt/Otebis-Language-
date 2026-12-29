@@ -281,3 +281,21 @@ fn llvm_string_allocation_print_length_and_nested_scope_cleanup() {
     assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
     assert_eq!(String::from_utf8_lossy(&result.stdout), "Привет, мир!\nx\n12\n%n\n0\n");
 }
+
+#[test]
+fn llvm_string_concat_and_clone_preserve_independent_values() {
+    if !llvm_tools_available() { return; }
+    let dir = TestDir::new(); let source = dir.0.join("concat.ot");
+    fs::write(&source, r#"gaz a=String("Привет")
+    gaz b=clone(a)
+    gaz c=a+", "+b+String("!")
+    bazar(c)
+    bazar(a)
+    bazar(b)
+    bazar(len(c))
+    bazar(""+"ok")
+    bazar(clone(String("temporary")))"#).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_otebis")).current_dir(&dir.0).arg("pognali").arg(source).output().unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    assert_eq!(String::from_utf8_lossy(&result.stdout), "Привет, Привет!\nПривет\nПривет\n27\nok\ntemporary\n");
+}

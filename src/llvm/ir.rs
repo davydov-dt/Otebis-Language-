@@ -136,10 +136,15 @@ impl<'a> FunctionEmitter<'a> {
                 };
                 self.value(ty, format!("{instruction} {} {}, {}", ir_type(lhs.ty), lhs.operand, rhs.operand))
             }
-            TypedKind::MakeString(source) => {
+            TypedKind::MakeString(source) | TypedKind::CloneString(source) => {
                 let source = self.expr(source);
                 let mut value = self.value(Type::String, format!("call ptr @ot_copy_text(ptr {})", source.operand));
-                value.temporary = true; value
+                self.release(&source); value.temporary = true; value
+            }
+            TypedKind::Concat(left, right) => {
+                let left = self.expr(left); let right = self.expr(right);
+                let mut value = self.value(Type::String, format!("call ptr @ot_concat_text(ptr {}, ptr {})", left.operand, right.operand));
+                self.release(&left); self.release(&right); value.temporary = true; value
             }
             TypedKind::Length(source) => {
                 let source = self.expr(source);
@@ -228,10 +233,11 @@ pub fn generate(program: &TypedProgram) -> String {
     let mut module = Module::default(); let mut functions = String::new();
     for function in &program.functions { functions.push_str(&FunctionEmitter::new(&mut module).function(function)); }
     let mut out = String::from("; Generated directly from Otebis typed AST\nsource_filename = \"otebis\"\n\ndeclare i32 @printf(ptr, ...)\ndeclare void @llvm.trap()\ndeclare void @exit(i32) noreturn\n\n");
-    if program.functions.iter().any(|f| f.locals.contains(&Type::String)) || functions.contains("@ot_copy_text(") || functions.contains("@ot_text_len(") {
+    if program.functions.iter().any(|f| f.locals.contains(&Type::String)) || functions.contains("@ot_copy_text(") || functions.contains("@ot_text_len(") || functions.contains("@ot_concat_text(") {
         let size = if usize::BITS == 64 { "i64" } else { "i32" };
         let wide = if usize::BITS == 64 { "  ret i64 %len" } else { "  %wide = zext i32 %len to i64\n  ret i64 %wide" };
         writeln!(out, "declare ptr @malloc({size})\ndeclare void @free(ptr)\ndeclare {size} @strlen(ptr)\ndeclare ptr @memcpy(ptr, ptr, {size})\n\ndefine internal i64 @ot_text_len(ptr %text) {{\nentry:\n  %len = call {size} @strlen(ptr %text)\n{wide}\n}}\n\ndefine internal ptr @ot_copy_text(ptr %text) {{\nentry:\n  %len = call {size} @strlen(ptr %text)\n  %overflow = icmp eq {size} %len, -1\n  br i1 %overflow, label %bad, label %alloc\nalloc:\n  %size = add {size} %len, 1\n  %mem = call ptr @malloc({size} %size)\n  %null = icmp eq ptr %mem, null\n  br i1 %null, label %bad, label %copy\ncopy:\n  call ptr @memcpy(ptr %mem, ptr %text, {size} %size)\n  ret ptr %mem\nbad:\n  call void @llvm.trap()\n  unreachable\n}}\n").unwrap();
+        writeln!(out, "define internal ptr @ot_concat_text(ptr %a, ptr %b) {{\nentry:\n  %alen = call {size} @strlen(ptr %a)\n  %blen = call {size} @strlen(ptr %b)\n  %room = sub {size} -1, %blen\n  %overflow = icmp uge {size} %alen, %room\n  br i1 %overflow, label %bad, label %alloc\nalloc:\n  %len = add {size} %alen, %blen\n  %size = add {size} %len, 1\n  %mem = call ptr @malloc({size} %size)\n  %null = icmp eq ptr %mem, null\n  br i1 %null, label %bad, label %copy\ncopy:\n  call ptr @memcpy(ptr %mem, ptr %a, {size} %alen)\n  %tail = getelementptr i8, ptr %mem, {size} %alen\n  %bsize = add {size} %blen, 1\n  call ptr @memcpy(ptr %tail, ptr %b, {size} %bsize)\n  ret ptr %mem\nbad:\n  call void @llvm.trap()\n  unreachable\n}}\n").unwrap();
     }
     module.globals(&mut out); out.push('\n'); out.push_str(&functions);
     let main = program.functions.iter().find(|f| f.name == "main").expect("checked main");
