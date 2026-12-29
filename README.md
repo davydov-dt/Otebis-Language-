@@ -33,7 +33,7 @@ bazar("Квадрат семи: {}", square(7))
 ```bash
 cargo test --locked
 cargo build --release --locked
-cargo run -- pognali examples/sum.ot
+cargo run -- pognali examples/quickstart.ot
 cargo run -- prover examples/sum.ot
 cargo run -- soberi examples/sum.ot
 cargo run -- emit-llvm examples/sum.ot

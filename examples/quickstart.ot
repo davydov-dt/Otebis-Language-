@@ -1,0 +1,9 @@
+// Napisan na Otebis. Rabotaet zaebis.
+koroche square(n: i32) = n*n
+
+gaz v_pol summa = 0
+kruti i in 1 itd 10 {
+    summa += i
+}
+bazar("Сумма: {summa}")
+bazar("Квадрат семи: {}", square(7))

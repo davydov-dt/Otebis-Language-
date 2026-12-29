@@ -248,3 +248,11 @@ fn default_backend_is_direct_llvm_and_rust_is_opt_in() {
     let run = Command::new(env!("CARGO_BIN_EXE_otebis")).env("OTEBIS_RUSTC", "__invalid_rustc_path__").current_dir(&dir.0).arg("pognali").arg(source).output().unwrap();
     assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr)); assert_eq!(String::from_utf8_lossy(&run.stdout), "Ответ: 42\n");
 }
+
+#[test]
+fn quickstart_example_is_executable_with_the_default_backend() {
+    if !llvm_tools_available() { return; }
+    let dir = TestDir::new(); let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/quickstart.ot");
+    let result = Command::new(env!("CARGO_BIN_EXE_otebis")).current_dir(&dir.0).arg("pognali").arg(source).output().unwrap();
+    assert!(result.status.success()); assert_eq!(String::from_utf8_lossy(&result.stdout), "Сумма: 55\nКвадрат семи: 49\n");
+}
