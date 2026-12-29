@@ -36,7 +36,7 @@ pub struct Function { pub offset: usize, pub name: String, pub params: Vec<(Stri
 pub struct Program { pub functions: Vec<Function> }
 
 const MAX_RECURSION: usize = 128;
-struct Parser<'a> { tokens: Vec<Token<'a>>, at: usize, depth: usize }
+struct Parser<'a> { source: &'a str, tokens: Vec<Token<'a>>, at: usize, depth: usize }
 
 fn reserved(text: &str) -> bool {
     matches!(text, "gaz" | "v_pol" | "koroche" | "otebis" | "tashi" | "esli" | "inache" | "poka" | "kruti" | "in" | "itd" | "hvatit" | "dalshe" | "razberi" | "zaebis" | "ne_vyvez" | "ti_pon" | "pofig" | "bazar" | "pizdec" | "poehali" | "zhdi" | "pozovi" | "true" | "false" | "i32" | "i64" | "f64" | "bool" | "str")
@@ -88,6 +88,19 @@ impl<'a> Parser<'a> {
     fn eat(&mut self, text: &str) -> bool { if self.current().text == text { self.take(); true } else { false } }
     fn expect(&mut self, text: &str) -> Result<(), ParseError> {
         if self.eat(text) { Ok(()) } else { Err(self.error(format!("expected `{text}`, found `{}`", self.current().text))) }
+    }
+    fn separated(&self, before: usize, after: usize) -> bool {
+        let Some(previous) = self.tokens.get(before) else { return false; };
+        let Some(next) = self.tokens.get(after) else { return false; };
+        self.source[previous.offset + previous.text.len()..next.offset].contains('\n')
+    }
+    fn at_statement_end(&self) -> bool {
+        matches!(self.current().text, ";" | "}") || self.current().tag == Tag::End ||
+            (self.at > 0 && self.separated(self.at - 1, self.at))
+    }
+    fn terminator(&mut self) -> Result<(), ParseError> {
+        if self.eat(";") || self.at_statement_end() { Ok(()) }
+        else { Err(self.error("expected `;` or a line break after the statement")) }
     }
     fn ident(&mut self) -> Result<String, ParseError> {
         let token = self.current();
@@ -141,7 +154,7 @@ impl<'a> Parser<'a> {
         let kind = if self.eat("gaz") {
             let mutable = self.eat("v_pol"); let name = self.ident()?;
             let annotation = if self.eat(":") { Some(self.ty()?) } else { None };
-            self.expect("=")?; let value = self.expr(1)?; self.expect(";")?;
+            self.expect("=")?; let value = self.expr(1)?; self.terminator()?;
             StmtKind::Let { name, mutable, annotation, value }
         } else if self.eat("kruti") {
             let name = self.ident()?; self.expect("in")?;
@@ -154,9 +167,9 @@ impl<'a> Parser<'a> {
             let condition = self.expr(1)?; let body = self.block()?;
             StmtKind::While { condition, body }
         } else if self.eat("hvatit") {
-            self.expect(";")?; StmtKind::Break
+            self.terminator()?; StmtKind::Break
         } else if self.eat("dalshe") {
-            self.expect(";")?; StmtKind::Continue
+            self.terminator()?; StmtKind::Continue
         } else if self.eat("esli") {
             let condition = self.expr(1)?;
             let then_body = self.block()?;
@@ -165,16 +178,16 @@ impl<'a> Parser<'a> {
             } else { None };
             StmtKind::If { condition, then_body, else_body }
         } else if self.eat("otebis") {
-            let value = if self.current().text == ";" { None }
-                        else if self.current().text == "zaebis" && self.peek(1) == ";" { self.take(); None }
+            let value = if self.at_statement_end() { None }
+                        else if self.current().text == "zaebis" && (matches!(self.peek(1), ";" | "}" | "") || self.separated(self.at, self.at + 1)) { self.take(); None }
                         else { Some(self.expr(1)?) };
-            self.expect(";")?; StmtKind::Return(value)
+            self.terminator()?; StmtKind::Return(value)
         } else if self.current().tag == Tag::Word && assignment(self.peek(1)).is_some() {
             let name = self.ident()?; let op = assignment(self.take().text).unwrap();
-            let value = self.expr(1)?; self.expect(";")?;
+            let value = self.expr(1)?; self.terminator()?;
             StmtKind::Assign { name, op, value }
         } else {
-            let expr = self.expr(1)?; self.expect(";")?; StmtKind::Expr(expr)
+            let expr = self.expr(1)?; self.terminator()?; StmtKind::Expr(expr)
         };
         Ok(Stmt { offset, kind })
     }
@@ -213,7 +226,7 @@ impl<'a> Parser<'a> {
 }
 
 pub fn parse_program(source: &str) -> Result<Program, ParseError> {
-    let mut p = Parser { tokens: tokenize(source)?, at: 0, depth: 0 };
+    let mut p = Parser { source, tokens: tokenize(source)?, at: 0, depth: 0 };
     let mut functions = Vec::new();
     while p.current().tag != Tag::End { functions.push(p.function()?); }
     Ok(Program { functions })
@@ -237,6 +250,13 @@ mod tests {
         let p = parse_program(r#"koroche main() { bazar("hi\nмир"); otebis zaebis; }"#).unwrap();
         let StmtKind::Expr(Expr { kind: ExprKind::Call(_, args), .. }) = &p.functions[0].body[0].kind else { panic!("call") };
         assert_eq!(args[0].kind, ExprKind::Text("hi\nмир".into()));
+    }
+    #[test]
+    fn optional_semicolons_allow_unambiguous_multiline_statements() {
+        let p = parse_program("koroche main() {\n gaz v_pol x = 1\n x += 2\n + 3\n bazar(x)\n otebis zaebis\n}").unwrap();
+        assert_eq!(p.functions[0].body.len(), 4);
+        assert!(parse_program("koroche main(){ gaz x=1 bazar(x) }").is_err());
+        assert!(parse_program("koroche main(){ bazar(1) }").is_ok());
     }
     #[test]
     fn diagnoses_unsupported_syntax() {

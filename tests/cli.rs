@@ -172,3 +172,12 @@ fn llvm_ranges_include_edges_without_overflow() {
     let result = Command::new(env!("CARGO_BIN_EXE_otebis")).current_dir(&dir.0).args(["pognali", "--backend", "llvm"]).arg(source).output().unwrap();
     assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr)); assert_eq!(String::from_utf8_lossy(&result.stdout), "55\n2147483647\n0\n2\n");
 }
+
+#[test]
+fn llvm_optional_semicolons_keep_multiline_expressions() {
+    if !llvm_tools_available() { return; }
+    let dir = TestDir::new(); let source = dir.0.join("newline.ot");
+    fs::write(&source, "koroche main(){\n gaz v_pol x=1\n x += 2\n + 3\n bazar(x)\n otebis zaebis\n}").unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_otebis")).current_dir(&dir.0).args(["pognali", "--backend", "llvm"]).arg(source).output().unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr)); assert_eq!(String::from_utf8_lossy(&result.stdout), "6\n");
+}
