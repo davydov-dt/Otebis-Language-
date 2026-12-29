@@ -5,3 +5,9 @@ mod tokens;
 pub mod syntax;
 
 pub mod typed;
+
+pub mod ir;
+
+pub fn emit_llvm(source: &str) -> Result<String, crate::parser::ParseError> {
+    Ok(ir::generate(&typed::parse_and_check(source)?))
+}
