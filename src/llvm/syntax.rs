@@ -28,6 +28,7 @@ pub enum StmtKind {
     Return(Option<Expr>), Expr(Expr),
     If { condition: Expr, then_body: Vec<Stmt>, else_body: Option<Vec<Stmt>> },
     While { condition: Expr, body: Vec<Stmt> }, Break, Continue,
+    For { name: String, start: Expr, end: Expr, inclusive: bool, body: Vec<Stmt> },
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct Function { pub offset: usize, pub name: String, pub params: Vec<(String, Type)>, pub result: Type, pub body: Vec<Stmt> }
@@ -142,6 +143,13 @@ impl<'a> Parser<'a> {
             let annotation = if self.eat(":") { Some(self.ty()?) } else { None };
             self.expect("=")?; let value = self.expr(1)?; self.expect(";")?;
             StmtKind::Let { name, mutable, annotation, value }
+        } else if self.eat("kruti") {
+            let name = self.ident()?; self.expect("in")?;
+            let start = self.expr(1)?;
+            let inclusive = if self.eat("itd") || self.eat("..=") { true } else if self.eat("..") { false }
+                else { return Err(self.error("native kruti requires an integer range (start itd end or start..end)")); };
+            let end = self.expr(1)?; let body = self.block()?;
+            StmtKind::For { name, start, end, inclusive, body }
         } else if self.eat("poka") {
             let condition = self.expr(1)?; let body = self.block()?;
             StmtKind::While { condition, body }

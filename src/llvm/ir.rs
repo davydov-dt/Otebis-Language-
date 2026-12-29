@@ -118,6 +118,26 @@ impl<'a> FunctionEmitter<'a> {
         match stmt {
             TypedStmt::Let(id, expression) | TypedStmt::Assign(id, expression) => { let v = self.expr(expression); self.store(*id, &v); }
             TypedStmt::Expr(expression) => { self.expr(expression); }
+            TypedStmt::For { id, start, end, inclusive, body } => {
+                // Evaluate the bounds once, and do not increment the inclusive maximum.
+                let start_value = self.expr(start); let end_value = self.expr(end); let ty = start.ty;
+                self.store(*id, &start_value);
+                let cond = self.fresh_label(); let work = self.fresh_label(); let next = self.fresh_label(); let exit = self.fresh_label();
+                self.term(format!("br label %{cond}")); self.label(&cond);
+                let index = self.load(*id, ty);
+                let test = self.value(Type::Bool, format!("icmp {} {} {}, {}", if *inclusive { "sle" } else { "slt" }, ir_type(ty), index.operand, end_value.operand));
+                self.term(format!("br i1 {}, label %{work}, label %{exit}", test.operand));
+                self.label(&work); self.loops.push((exit.clone(), next.clone()));
+                for stmt in body { self.stmt(stmt); } self.loops.pop();
+                if !self.terminated { self.term(format!("br label %{next}")); }
+                self.label(&next); let index = self.load(*id, ty);
+                if *inclusive {
+                    let last = self.value(Type::Bool, format!("icmp eq {} {}, {}", ir_type(ty), index.operand, end_value.operand));
+                    let increment = self.fresh_label(); self.term(format!("br i1 {}, label %{exit}, label %{increment}", last.operand)); self.label(&increment);
+                }
+                let value = self.value(ty, format!("add {} {}, 1", ir_type(ty), index.operand));
+                self.store(*id, &value); self.term(format!("br label %{cond}")); self.label(&exit);
+            }
             TypedStmt::While { condition, body } => {
                 let cond = self.fresh_label(); let work = self.fresh_label(); let exit = self.fresh_label();
                 self.term(format!("br label %{cond}")); self.label(&cond);

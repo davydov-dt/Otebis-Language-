@@ -163,3 +163,12 @@ fn llvm_while_break_and_continue_execute_natively() {
     let result = Command::new(env!("CARGO_BIN_EXE_otebis")).current_dir(&dir.0).args(["pognali", "--backend", "llvm"]).arg(source).output().unwrap();
     assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr)); assert_eq!(String::from_utf8_lossy(&result.stdout), "12\n");
 }
+
+#[test]
+fn llvm_ranges_include_edges_without_overflow() {
+    if !llvm_tools_available() { return; }
+    let dir = TestDir::new(); let source = dir.0.join("range.ot");
+    fs::write(&source, "koroche main(){ gaz v_pol sum=0; kruti i in 1 itd 10 { sum+=i; } bazar(sum); kruti i in 2147483647 itd 2147483647 { bazar(i); } kruti i in 0..3 { esli i==1 { dalshe; } bazar(i); } kruti i in 4 itd 3 { bazar(1000); } }").unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_otebis")).current_dir(&dir.0).args(["pognali", "--backend", "llvm"]).arg(source).output().unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr)); assert_eq!(String::from_utf8_lossy(&result.stdout), "55\n2147483647\n0\n2\n");
+}

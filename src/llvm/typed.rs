@@ -14,6 +14,7 @@ pub enum TypedStmt {
     Let(usize, TypedExpr), Assign(usize, TypedExpr), Return(Option<TypedExpr>), Expr(TypedExpr),
     If { condition: TypedExpr, then_body: Vec<TypedStmt>, else_body: Vec<TypedStmt>, ends: bool },
     While { condition: TypedExpr, body: Vec<TypedStmt> }, Break, Continue,
+    For { id: usize, start: TypedExpr, end: TypedExpr, inclusive: bool, body: Vec<TypedStmt> },
 }
 impl TypedStmt { fn terminates(&self) -> bool { matches!(self, Self::Return(_) | Self::If { ends: true, .. } | Self::Break | Self::Continue) } }
 #[derive(Debug, Clone)]
@@ -156,6 +157,15 @@ impl<'a> Checker<'a> {
                 let value = if let Some(op) = op { self.binary(*op, TypedExpr { ty: var.ty, kind: TypedKind::Var(var.id), offset }, value, offset)? } else { value };
                 TypedStmt::Assign(var.id, value)
             }
+            StmtKind::For { name, start, end, inclusive, body } => {
+                let hint = self.hint(start).or_else(|| self.hint(end));
+                let start = self.expression(start, hint)?; let end = self.expression(end, Some(start.ty))?;
+                if !matches!(start.ty, Type::I32 | Type::I64) { return Err(err(offset, "kruti range bounds must be i32 or i64")); }
+                self.vars.push(HashMap::new());
+                let id = self.add_var(name.clone(), start.ty, false).id;
+                self.loop_depth += 1; let checked = self.block(body, false); self.loop_depth -= 1; self.vars.pop();
+                TypedStmt::For { id, start, end, inclusive: *inclusive, body: checked?.0 }
+            }
             StmtKind::While { condition, body } => {
                 let condition = self.expression(condition, Some(Type::Bool))?;
                 self.loop_depth += 1; let checked = self.block(body, true); self.loop_depth -= 1;
@@ -238,6 +248,12 @@ mod tests {
         assert!(parse_and_check("koroche main(){ hvatit; }").unwrap_err().message.contains("inside a loop"));
         assert!(parse_and_check("koroche main(){ poka 42 {} }").is_err());
         assert!(parse_and_check("koroche main(){ poka true { dalshe; } }").is_ok());
+    }
+    #[test]
+    fn range_loop_binding_is_immutable_and_scoped() {
+        assert!(parse_and_check("koroche main(){ kruti i in 1 itd 3 { i=2; } }").unwrap_err().message.contains("immutable"));
+        assert!(parse_and_check("koroche main(){ kruti i in 1 itd 3 {} bazar(i); }").is_err());
+        assert!(parse_and_check("koroche main(){ kruti i in 1.0 itd 3.0 {} }").is_err());
     }
     #[test]
     fn checks_return_signatures() {
