@@ -154,3 +154,12 @@ fn llvm_branching_and_early_returns_are_native() {
     assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
     assert_eq!(String::from_utf8_lossy(&result.stdout), "1\n0\n-1\n");
 }
+
+#[test]
+fn llvm_while_break_and_continue_execute_natively() {
+    if !llvm_tools_available() { return; }
+    let dir = TestDir::new(); let source = dir.0.join("while.ot");
+    fs::write(&source, "koroche main(){ gaz v_pol n=0; gaz v_pol sum=0; poka n<10 { n+=1; esli n==3 { dalshe; } esli n==6 { hvatit; } sum+=n; } bazar(sum); }").unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_otebis")).current_dir(&dir.0).args(["pognali", "--backend", "llvm"]).arg(source).output().unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr)); assert_eq!(String::from_utf8_lossy(&result.stdout), "12\n");
+}

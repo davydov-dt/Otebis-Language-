@@ -13,8 +13,9 @@ pub struct TypedFunction {
 pub enum TypedStmt {
     Let(usize, TypedExpr), Assign(usize, TypedExpr), Return(Option<TypedExpr>), Expr(TypedExpr),
     If { condition: TypedExpr, then_body: Vec<TypedStmt>, else_body: Vec<TypedStmt>, ends: bool },
+    While { condition: TypedExpr, body: Vec<TypedStmt> }, Break, Continue,
 }
-impl TypedStmt { fn terminates(&self) -> bool { matches!(self, Self::Return(_) | Self::If { ends: true, .. }) } }
+impl TypedStmt { fn terminates(&self) -> bool { matches!(self, Self::Return(_) | Self::If { ends: true, .. } | Self::Break | Self::Continue) } }
 #[derive(Debug, Clone)]
 pub struct TypedExpr { pub ty: Type, pub kind: TypedKind, pub offset: usize }
 #[derive(Debug, Clone)]
@@ -27,7 +28,7 @@ pub enum TypedKind {
 struct Signature { params: Vec<Type>, result: Type }
 #[derive(Clone, Copy)]
 struct Local { id: usize, ty: Type, mutable: bool }
-struct Checker<'a> { sigs: &'a HashMap<String, Signature>, vars: Vec<HashMap<String,Local>>, locals: Vec<Type>, result: Type }
+struct Checker<'a> { sigs: &'a HashMap<String, Signature>, vars: Vec<HashMap<String,Local>>, locals: Vec<Type>, result: Type, loop_depth: usize }
 
 fn err(offset: usize, message: impl Into<String>) -> ParseError { ParseError { offset, message: message.into() } }
 fn numeric(t: Type) -> bool { matches!(t, Type::I32 | Type::I64 | Type::F64) }
@@ -155,6 +156,15 @@ impl<'a> Checker<'a> {
                 let value = if let Some(op) = op { self.binary(*op, TypedExpr { ty: var.ty, kind: TypedKind::Var(var.id), offset }, value, offset)? } else { value };
                 TypedStmt::Assign(var.id, value)
             }
+            StmtKind::While { condition, body } => {
+                let condition = self.expression(condition, Some(Type::Bool))?;
+                self.loop_depth += 1; let checked = self.block(body, true); self.loop_depth -= 1;
+                TypedStmt::While { condition, body: checked?.0 }
+            }
+            StmtKind::Break | StmtKind::Continue => {
+                if self.loop_depth == 0 { return Err(err(offset, "hvatit and dalshe are valid only inside a loop")); }
+                if matches!(stmt.kind, StmtKind::Break) { TypedStmt::Break } else { TypedStmt::Continue }
+            }
             StmtKind::If { condition, then_body, else_body } => {
                 let condition = self.expression(condition, Some(Type::Bool))?;
                 let (then_body, then_ends) = self.block(then_body, true)?;
@@ -182,7 +192,7 @@ pub fn check_program(program: &Program) -> Result<TypedProgram, ParseError> {
     if !main.params.is_empty() || !matches!(main.result, Type::Unit | Type::I32) { return Err(err(0, "main must have no arguments and return () or i32")); }
     let mut functions = Vec::new();
     for f in &program.functions {
-        let mut checker = Checker { sigs: &sigs, vars: vec![HashMap::new()], locals: Vec::new(), result: f.result };
+        let mut checker = Checker { sigs: &sigs, vars: vec![HashMap::new()], locals: Vec::new(), result: f.result, loop_depth: 0 };
         for (name, ty) in &f.params {
             if checker.vars[0].contains_key(name) { return Err(err(f.offset, format!("duplicate parameter `{name}`"))); }
             checker.add_var(name.clone(), *ty, false);
@@ -222,6 +232,12 @@ mod tests {
         assert!(parse_and_check("koroche f(x:bool)->i32 { esli x { otebis 1; } } koroche main(){}").is_err());
         assert!(parse_and_check("koroche main(){ esli true { gaz n = 1; } bazar(n); }").is_err());
         assert!(parse_and_check("koroche main(){ esli 1 { bazar(1); } }").is_err());
+    }
+    #[test]
+    fn loop_control_requires_a_loop_and_boolean_condition() {
+        assert!(parse_and_check("koroche main(){ hvatit; }").unwrap_err().message.contains("inside a loop"));
+        assert!(parse_and_check("koroche main(){ poka 42 {} }").is_err());
+        assert!(parse_and_check("koroche main(){ poka true { dalshe; } }").is_ok());
     }
     #[test]
     fn checks_return_signatures() {

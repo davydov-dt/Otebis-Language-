@@ -27,6 +27,7 @@ pub enum StmtKind {
     Assign { name: String, op: Option<Binary>, value: Expr },
     Return(Option<Expr>), Expr(Expr),
     If { condition: Expr, then_body: Vec<Stmt>, else_body: Option<Vec<Stmt>> },
+    While { condition: Expr, body: Vec<Stmt> }, Break, Continue,
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct Function { pub offset: usize, pub name: String, pub params: Vec<(String, Type)>, pub result: Type, pub body: Vec<Stmt> }
@@ -141,6 +142,13 @@ impl<'a> Parser<'a> {
             let annotation = if self.eat(":") { Some(self.ty()?) } else { None };
             self.expect("=")?; let value = self.expr(1)?; self.expect(";")?;
             StmtKind::Let { name, mutable, annotation, value }
+        } else if self.eat("poka") {
+            let condition = self.expr(1)?; let body = self.block()?;
+            StmtKind::While { condition, body }
+        } else if self.eat("hvatit") {
+            self.expect(";")?; StmtKind::Break
+        } else if self.eat("dalshe") {
+            self.expect(";")?; StmtKind::Continue
         } else if self.eat("esli") {
             let condition = self.expr(1)?;
             let then_body = self.block()?;

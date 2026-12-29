@@ -28,10 +28,10 @@ impl Value {
     fn unit() -> Self { Self { ty: Type::Unit, operand: String::new() } }
 }
 struct FunctionEmitter<'a> {
-    module: &'a mut Module, output: String, next_value: usize, next_label: usize, block: String, terminated: bool,
+    module: &'a mut Module, output: String, next_value: usize, next_label: usize, block: String, terminated: bool, loops: Vec<(String, String)>,
 }
 impl<'a> FunctionEmitter<'a> {
-    fn new(module: &'a mut Module) -> Self { Self { module, output: String::new(), next_value: 0, next_label: 0, block: "entry".into(), terminated: false } }
+    fn new(module: &'a mut Module) -> Self { Self { module, output: String::new(), next_value: 0, next_label: 0, block: "entry".into(), terminated: false, loops: Vec::new() } }
     fn inst(&mut self, line: impl AsRef<str>) { debug_assert!(!self.terminated); writeln!(self.output, "  {}", line.as_ref()).unwrap(); }
     fn term(&mut self, line: impl AsRef<str>) { self.inst(line); self.terminated = true; }
     fn label(&mut self, label: &str) { debug_assert!(self.terminated); writeln!(self.output, "{label}:").unwrap(); self.block = label.into(); self.terminated = false; }
@@ -118,6 +118,20 @@ impl<'a> FunctionEmitter<'a> {
         match stmt {
             TypedStmt::Let(id, expression) | TypedStmt::Assign(id, expression) => { let v = self.expr(expression); self.store(*id, &v); }
             TypedStmt::Expr(expression) => { self.expr(expression); }
+            TypedStmt::While { condition, body } => {
+                let cond = self.fresh_label(); let work = self.fresh_label(); let exit = self.fresh_label();
+                self.term(format!("br label %{cond}")); self.label(&cond);
+                let v = self.expr(condition); self.term(format!("br i1 {}, label %{work}, label %{exit}", v.operand));
+                self.label(&work); self.loops.push((exit.clone(), cond.clone()));
+                for stmt in body { self.stmt(stmt); } self.loops.pop();
+                if !self.terminated { self.term(format!("br label %{cond}")); }
+                self.label(&exit);
+            }
+            TypedStmt::Break | TypedStmt::Continue => {
+                let targets = self.loops.last().expect("checked loop control");
+                let target = if matches!(stmt, TypedStmt::Break) { targets.0.clone() } else { targets.1.clone() };
+                self.term(format!("br label %{target}"));
+            }
             TypedStmt::If { condition, then_body, else_body, ends } => {
                 let v = self.expr(condition);
                 let then_label = self.fresh_label(); let else_label = self.fresh_label(); let join = self.fresh_label();
