@@ -104,3 +104,16 @@ fn examples_execute_correctly() {
         assert_eq!(String::from_utf8_lossy(&result.stdout), expected, "{name}");
     }
 }
+
+#[test]
+fn emit_llvm_is_independent_of_rustc() {
+    let dir = TestDir::new();
+    let input = dir.0.join("native.ot");
+    fs::write(&input, "koroche add(a:i32,b:i32)->i32 { otebis a+b; } koroche main(){ bazar(add(20,22)); }").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_otebis")).env("OTEBIS_RUSTC", "__invalid_rustc_path__").arg("emit-llvm").arg(&input).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let ir = String::from_utf8_lossy(&output.stdout);
+    assert!(ir.contains("define i32 @main()"));
+    assert!(ir.contains("add i32"));
+    assert!(ir.starts_with("; Generated directly from Otebis typed AST"));
+}

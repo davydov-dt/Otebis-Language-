@@ -11,8 +11,15 @@ fn source_to_rust(path: &Path) -> Result<String, String> {
         .map_err(|error| otebis::diagnostics::format_error(path, &source, &error))
 }
 
+fn source_to_llvm(path: &Path) -> Result<String, String> {
+    let source = fs::read_to_string(path)
+        .map_err(|error| format!("ne_vyvez: cannot read {}: {error}", path.display()))?;
+    otebis::llvm::emit_llvm(&source)
+        .map_err(|error| otebis::diagnostics::format_error(path, &source, &error))
+}
+
 fn help() {
-    println!("otebis {}\n\nUsage: otebis <command>\n\n  soberi <file.ot> [-o PATH] [--debug]   Build a native executable\n  pognali <file.ot> [-- args...]   Build and run a native executable\n  prover <file.ot>  Type-check without linking or running\n  emit <file.ot>   Print the generated Rust source\n  --version        Display compiler version\n  --help           Show this help", otebis::VERSION);
+    println!("otebis {}\n\nUsage: otebis <command>\n\n  soberi <file.ot> [-o PATH] [--debug]   Build a native executable\n  pognali <file.ot> [-- args...]   Build and run a native executable\n  prover <file.ot>  Type-check without linking or running\n  emit-llvm <file.ot>   Print directly generated LLVM IR\n  emit <file.ot>   Print the generated Rust compatibility source\n  --version        Display compiler version\n  --help           Show this help", otebis::VERSION);
 }
 
 fn build_args(args: &[OsString]) -> Result<(PathBuf, PathBuf, bool), String> {
@@ -67,6 +74,10 @@ fn dispatch(args: Vec<OsString>) -> Result<ExitCode, String> {
             let rust = source_to_rust(input)?;
             otebis::backend::check(input, &rust)?;
             println!("zaebis: {} checked", input.display());
+        }
+        "emit-llvm" => {
+            if args.len() != 2 { return Err("Usage: otebis emit-llvm <file.ot>".into()); }
+            print!("{}", source_to_llvm(Path::new(&args[1]))?);
         }
         "emit" => {
             if args.len() != 2 { return Err("Usage: otebis emit <file.ot>".into()); }
