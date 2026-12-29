@@ -1,0 +1,222 @@
+//! Real grammar/AST for native scalar functions and expressions.
+use super::tokens::{tokenize, Tag, Token};
+use crate::parser::ParseError;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Type { Unit, I32, I64, F64, Bool, Str }
+impl Type {
+    pub fn name(self) -> &'static str { match self { Self::Unit => "()", Self::I32 => "i32", Self::I64 => "i64", Self::F64 => "f64", Self::Bool => "bool", Self::Str => "str" } }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Binary { Add, Sub, Mul, Div, Rem, Eq, Ne, Lt, Le, Gt, Ge, And, Or }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unary { Neg, Not }
+#[derive(Debug, Clone, PartialEq)]
+pub struct Expr { pub offset: usize, pub kind: ExprKind }
+#[derive(Debug, Clone, PartialEq)]
+pub enum ExprKind {
+    Number(String), Bool(bool), Text(String), Var(String),
+    Unary(Unary, Box<Expr>), Binary(Binary, Box<Expr>, Box<Expr>), Call(String, Vec<Expr>),
+}
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stmt { pub offset: usize, pub kind: StmtKind }
+#[derive(Debug, Clone, PartialEq)]
+pub enum StmtKind {
+    Let { name: String, mutable: bool, annotation: Option<Type>, value: Expr },
+    Assign { name: String, op: Option<Binary>, value: Expr },
+    Return(Option<Expr>), Expr(Expr),
+}
+#[derive(Debug, Clone, PartialEq)]
+pub struct Function { pub offset: usize, pub name: String, pub params: Vec<(String, Type)>, pub result: Type, pub body: Vec<Stmt> }
+#[derive(Debug, Clone, PartialEq)]
+pub struct Program { pub functions: Vec<Function> }
+
+const MAX_RECURSION: usize = 128;
+struct Parser<'a> { tokens: Vec<Token<'a>>, at: usize, depth: usize }
+
+fn reserved(text: &str) -> bool {
+    matches!(text, "gaz" | "v_pol" | "koroche" | "otebis" | "tashi" | "esli" | "inache" | "poka" | "kruti" | "in" | "itd" | "hvatit" | "dalshe" | "razberi" | "zaebis" | "ne_vyvez" | "ti_pon" | "pofig" | "bazar" | "pizdec" | "poehali" | "zhdi" | "pozovi" | "true" | "false" | "i32" | "i64" | "f64" | "bool" | "str")
+}
+
+fn binding(op: &str) -> Option<(Binary, u8)> {
+    Some(match op {
+        "||" => (Binary::Or, 1), "&&" => (Binary::And, 2),
+        "==" => (Binary::Eq, 3), "!=" => (Binary::Ne, 3),
+        "<" => (Binary::Lt, 4), "<=" => (Binary::Le, 4), ">" => (Binary::Gt, 4), ">=" => (Binary::Ge, 4),
+        "+" => (Binary::Add, 5), "-" => (Binary::Sub, 5),
+        "*" => (Binary::Mul, 6), "/" => (Binary::Div, 6), "%" => (Binary::Rem, 6),
+        _ => return None,
+    })
+}
+fn assignment(text: &str) -> Option<Option<Binary>> {
+    Some(match text { "=" => None, "+=" => Some(Binary::Add), "-=" => Some(Binary::Sub), "*=" => Some(Binary::Mul), "/=" => Some(Binary::Div), "%=" => Some(Binary::Rem), _ => return None })
+}
+
+fn decode_text(token: &Token<'_>) -> Result<String, ParseError> {
+    let fail = |message: &str| ParseError { offset: token.offset, message: message.into() };
+    if token.text.starts_with('r') {
+        if let Some(first_quote) = token.text.find('"') {
+            let hashes = first_quote - 1;
+            if token.text[1..first_quote].chars().all(|c| c == '#') {
+                return Ok(token.text[first_quote + 1..token.text.len() - hashes - 1].to_owned());
+            }
+        }
+        return Err(fail("native backend supports text literals, not raw identifiers"));
+    }
+    let Some(body) = token.text.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else {
+        return Err(fail("native backend supports text literals, not byte/character literals or lifetimes"));
+    };
+    let mut result = String::new();
+    let mut chars = body.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' { result.push(c); continue; }
+        let escape = chars.next().ok_or_else(|| fail("incomplete text escape"))?;
+        result.push(match escape { 'n' => '\n', 't' => '\t', 'r' => '\r', '\\' => '\\', '"' => '"', '0' => '\0', _ => return Err(fail("unsupported text escape in native backend")) });
+    }
+    Ok(result)
+}
+
+impl<'a> Parser<'a> {
+    fn current(&self) -> &Token<'a> { &self.tokens[self.at] }
+    fn peek(&self, n: usize) -> &str { self.tokens.get(self.at + n).map_or("", |t| t.text) }
+    fn error(&self, message: impl Into<String>) -> ParseError { ParseError { offset: self.current().offset, message: message.into() } }
+    fn take(&mut self) -> Token<'a> { let token = self.current().clone(); if token.tag != Tag::End { self.at += 1; } token }
+    fn eat(&mut self, text: &str) -> bool { if self.current().text == text { self.take(); true } else { false } }
+    fn expect(&mut self, text: &str) -> Result<(), ParseError> {
+        if self.eat(text) { Ok(()) } else { Err(self.error(format!("expected `{text}`, found `{}`", self.current().text))) }
+    }
+    fn ident(&mut self) -> Result<String, ParseError> {
+        let token = self.current();
+        if token.tag != Tag::Word || reserved(token.text) { return Err(self.error("expected an identifier")); }
+        Ok(self.take().text.to_owned())
+    }
+    fn ty(&mut self) -> Result<Type, ParseError> {
+        let result = match self.current().text {
+            "i32" => Type::I32, "i64" => Type::I64, "f64" => Type::F64, "bool" => Type::Bool, "str" => Type::Str,
+            "(" => { self.take(); self.expect(")")?; return Ok(Type::Unit); }
+            other => return Err(self.error(format!("type `{other}` is not supported by the native LLVM backend yet"))),
+        };
+        self.take(); Ok(result)
+    }
+    fn nested<T>(&mut self, parse: impl FnOnce(&mut Self) -> Result<T, ParseError>) -> Result<T, ParseError> {
+        if self.depth >= MAX_RECURSION { return Err(self.error("native syntax nesting exceeds 128 levels")); }
+        self.depth += 1;
+        let result = parse(self);
+        self.depth -= 1;
+        result
+    }
+    fn function(&mut self) -> Result<Function, ParseError> {
+        let offset = self.current().offset;
+        if !self.eat("koroche") { return Err(self.error("native LLVM backend expects `koroche` function declarations")); }
+        let name = self.ident()?;
+        self.expect("(")?;
+        let mut params = Vec::new();
+        while !self.eat(")") {
+            let name = self.ident()?; self.expect(":")?; let ty = self.ty()?;
+            params.push((name, ty));
+            if self.eat(")") { break; }
+            self.expect(",")?;
+        }
+        let result = if self.eat("->") { self.ty()? } else { Type::Unit };
+        let body = self.block()?;
+        Ok(Function { offset, name, params, result, body })
+    }
+    fn block(&mut self) -> Result<Vec<Stmt>, ParseError> {
+        self.expect("{")?;
+        self.nested(|p| {
+            let mut statements = Vec::new();
+            while !p.eat("}") {
+                if p.current().tag == Tag::End { return Err(p.error("unclosed function/block; expected `}`")); }
+                statements.push(p.stmt()?);
+            }
+            Ok(statements)
+        })
+    }
+    fn stmt(&mut self) -> Result<Stmt, ParseError> {
+        let offset = self.current().offset;
+        let kind = if self.eat("gaz") {
+            let mutable = self.eat("v_pol"); let name = self.ident()?;
+            let annotation = if self.eat(":") { Some(self.ty()?) } else { None };
+            self.expect("=")?; let value = self.expr(1)?; self.expect(";")?;
+            StmtKind::Let { name, mutable, annotation, value }
+        } else if self.eat("otebis") {
+            let value = if self.current().text == ";" { None }
+                        else if self.current().text == "zaebis" && self.peek(1) == ";" { self.take(); None }
+                        else { Some(self.expr(1)?) };
+            self.expect(";")?; StmtKind::Return(value)
+        } else if self.current().tag == Tag::Word && assignment(self.peek(1)).is_some() {
+            let name = self.ident()?; let op = assignment(self.take().text).unwrap();
+            let value = self.expr(1)?; self.expect(";")?;
+            StmtKind::Assign { name, op, value }
+        } else {
+            let expr = self.expr(1)?; self.expect(";")?; StmtKind::Expr(expr)
+        };
+        Ok(Stmt { offset, kind })
+    }
+    fn expr(&mut self, minimum: u8) -> Result<Expr, ParseError> {
+        self.nested(|p| {
+            let mut lhs = p.prefix()?;
+            while let Some((op, precedence)) = binding(p.current().text) {
+                if precedence < minimum { break; }
+                p.take();
+                let offset = lhs.offset;
+                let rhs = p.expr(precedence + 1)?;
+                lhs = Expr { offset, kind: ExprKind::Binary(op, Box::new(lhs), Box::new(rhs)) };
+            }
+            Ok(lhs)
+        })
+    }
+    fn prefix(&mut self) -> Result<Expr, ParseError> {
+        let token = self.take(); let offset = token.offset;
+        let kind = match (token.tag, token.text) {
+            (_, "(") => { let expr = self.expr(1)?; self.expect(")")?; return Ok(expr); }
+            (_, "-" | "!") => ExprKind::Unary(if token.text == "-" { Unary::Neg } else { Unary::Not }, Box::new(self.expr(7)?)),
+            (Tag::Number, _) => ExprKind::Number(token.text.to_owned()),
+            (Tag::Literal, _) => ExprKind::Text(decode_text(&token)?),
+            (Tag::Word, "true" | "false") => ExprKind::Bool(token.text == "true"),
+            (Tag::Word, name) if !reserved(name) || matches!(name, "bazar" | "pizdec") => {
+                if self.eat("(") {
+                    let mut args = Vec::new();
+                    while !self.eat(")") { args.push(self.expr(1)?); if self.eat(")") { break; } self.expect(",")?; }
+                    ExprKind::Call(name.into(), args)
+                } else { ExprKind::Var(name.into()) }
+            }
+            _ => return Err(ParseError { offset, message: format!("unsupported native LLVM expression starting at `{}`", token.text) }),
+        };
+        Ok(Expr { offset, kind })
+    }
+}
+
+pub fn parse_program(source: &str) -> Result<Program, ParseError> {
+    let mut p = Parser { tokens: tokenize(source)?, at: 0, depth: 0 };
+    let mut functions = Vec::new();
+    while p.current().tag != Tag::End { functions.push(p.function()?); }
+    Ok(Program { functions })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn parses_functions_typed_declarations_and_precedence() {
+        let p = parse_program("koroche add(x:i32, y:i32)->i32 { gaz v_pol n:i32 = x + y * 2; n += 3; otebis n; }").unwrap();
+        let f = &p.functions[0]; assert_eq!(f.name, "add"); assert_eq!(f.result, Type::I32);
+        let StmtKind::Let { value, mutable, .. } = &f.body[0].kind else { panic!("expected let") };
+        assert!(*mutable);
+        let ExprKind::Binary(Binary::Add, _, rhs) = &value.kind else { panic!("expected add") };
+        assert!(matches!(rhs.kind, ExprKind::Binary(Binary::Mul, _, _)));
+        assert!(matches!(f.body[1].kind, StmtKind::Assign { op: Some(Binary::Add), .. }));
+    }
+    #[test]
+    fn parses_calls_and_literal_escapes() {
+        let p = parse_program(r#"koroche main() { bazar("hi\nмир"); otebis zaebis; }"#).unwrap();
+        let StmtKind::Expr(Expr { kind: ExprKind::Call(_, args), .. }) = &p.functions[0].body[0].kind else { panic!("call") };
+        assert_eq!(args[0].kind, ExprKind::Text("hi\nмир".into()));
+    }
+    #[test]
+    fn diagnoses_unsupported_syntax() {
+        assert!(parse_program("koroche main(x:String) {}").unwrap_err().message.contains("not supported"));
+        assert!(parse_program("koroche main(){ gaze = ; }").is_err());
+    }
+}
