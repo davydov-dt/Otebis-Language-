@@ -1,0 +1,12 @@
+[package]
+name = "otebis"
+version = "0.1.0-alpha.1"
+edition = "2021"
+
+[lib]
+name = "otebis"
+path = "src/lib.rs"
+
+[[bin]]
+name = "otebis"
+path = "src/main.rs"
