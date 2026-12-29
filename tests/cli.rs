@@ -91,6 +91,7 @@ fn prover_checks_without_a_binary_and_rejects_moved_values() {
     let output = Command::new(tool).current_dir(&dir.0).arg("prover").arg(&input).output().unwrap();
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("E0382"), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("ти куда полез?"));
 }
 
 #[test]

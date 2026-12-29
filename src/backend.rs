@@ -55,16 +55,26 @@ fn invoke_rustc(input: &Path, source: &str, parent: &Path, output: Option<&Path>
     let meta = work.join("checked.rmeta");
     if let Some(output) = output { command.arg("-o").arg(output); }
     else { command.arg("--emit=metadata").arg("-o").arg(&meta); }
-    let status = command.status();
-    match status {
-        Ok(status) if status.success() => {
+    let result = command.arg("--color=never").output();
+    if let Ok(ref result) = result {
+        use std::io::Write;
+        let _ = std::io::stdout().write_all(&result.stdout);
+        let _ = std::io::stderr().write_all(&result.stderr);
+        if !result.status.success() {
+            for hint in crate::diagnostics::backend_hints(&String::from_utf8_lossy(&result.stderr)) {
+                eprintln!("ti_pon: {hint}");
+            }
+        }
+    }
+    match result {
+        Ok(result) if result.status.success() => {
             // Only remove the one temporary file and directory created above.
             let _ = fs::remove_file(&generated);
             if output.is_none() { let _ = fs::remove_file(&meta); }
             let _ = fs::remove_dir(&work);
             Ok(())
         }
-        Ok(status) => Err(format!("ne_vyvez: native compilation failed ({status}). Generated Rust: {}. Source lines match {}, but Rust columns may differ.", generated.display(), input.display())),
+        Ok(result) => Err(format!("ne_vyvez: native compilation failed ({}). Generated Rust: {}. Source lines match {}, but Rust columns may differ.", result.status, generated.display(), input.display())),
         Err(error) => Err(format!("ne_vyvez: failed to start rustc: {error}. Install the Rust toolchain or set OTEBIS_RUSTC to a compatible compiler. Generated Rust: {}", generated.display())),
     }
 }
