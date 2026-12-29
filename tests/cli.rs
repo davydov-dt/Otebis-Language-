@@ -219,3 +219,12 @@ fn llvm_prover_checks_ir_and_rejects_bad_types_without_rustc() {
     fs::write(&source, "gaz x:i32 = false\n").unwrap();
     let out = execute(); assert!(!out.status.success()); assert!(String::from_utf8_lossy(&out.stderr).contains("expected i32, found bool"));
 }
+
+#[test]
+fn llvm_pofig_discards_values_explicitly() {
+    if !llvm_tools_available() { return; }
+    let dir = TestDir::new(); let source = dir.0.join("discard.ot");
+    fs::write(&source, "koroche work()->i32 { bazar(\"work\"); otebis 7; }\npofig work()\nbazar(\"done\")\n").unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_otebis")).current_dir(&dir.0).args(["pognali", "--backend", "llvm"]).arg(source).output().unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr)); assert_eq!(String::from_utf8_lossy(&result.stdout), "work\ndone\n");
+}

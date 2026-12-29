@@ -181,6 +181,8 @@ impl<'a> Parser<'a> {
                 Some(if self.current().text == "esli" { vec![self.nested(Self::stmt)?] } else { self.block()? })
             } else { None };
             StmtKind::If { condition, then_body, else_body }
+        } else if self.eat("pofig") {
+            let value = self.expr(1)?; self.terminator()?; StmtKind::Expr(value)
         } else if self.eat("otebis") {
             let value = if self.at_statement_end() { None }
                         else if self.current().text == "zaebis" && (matches!(self.peek(1), ";" | "}" | "") || self.separated(self.at, self.at + 1)) { self.take(); None }
