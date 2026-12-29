@@ -190,3 +190,12 @@ fn llvm_compiles_a_short_script_without_explicit_main() {
     let result = Command::new(env!("CARGO_BIN_EXE_otebis")).current_dir(&dir.0).args(["pognali", "--backend", "llvm"]).arg(source).output().unwrap();
     assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr)); assert_eq!(String::from_utf8_lossy(&result.stdout), "55\n");
 }
+
+#[test]
+fn llvm_bazar_named_interpolation_and_format_injection_are_safe() {
+    if !llvm_tools_available() { return; }
+    let dir = TestDir::new(); let source = dir.0.join("interpolation.ot");
+    fs::write(&source, "gaz summa=55\ngaz ok=true\nbazar(\"Сумма: {summa}; {ok}; {} — 100% и {{скобки}}, %n\", 2.5)\n").unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_otebis")).current_dir(&dir.0).args(["pognali", "--backend", "llvm"]).arg(source).output().unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr)); assert_eq!(String::from_utf8_lossy(&result.stdout), "Сумма: 55; true; 2.5 — 100% и {скобки}, %n\n");
+}

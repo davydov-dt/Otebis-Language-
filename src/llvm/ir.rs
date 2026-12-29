@@ -48,6 +48,19 @@ impl<'a> FunctionEmitter<'a> {
         let instruction = format!("call {} @{}({args})", ir_type(result), mangled(name));
         if result == Type::Unit { self.inst(instruction); Value::unit() } else { self.value(result, instruction) }
     }
+    fn printable(&mut self, value: Value) -> Value {
+        if value.ty == Type::Bool {
+            let a = self.module.text("true"); let b = self.module.text("false");
+            self.value(Type::Str, format!("select i1 {}, ptr {a}, ptr {b}", value.operand))
+        } else { value }
+    }
+    fn print_format(&mut self, format: &str, values: Vec<Value>) -> Value {
+        let format = self.module.text(format);
+        let mut args = String::new();
+        for value in values { let v = self.printable(value); write!(args, ", {} {}", ir_type(v.ty), v.operand).unwrap(); }
+        self.inst(format!("call i32 (ptr, ...) @printf(ptr {format}{args})"));
+        Value::unit()
+    }
     fn print(&mut self, value: Option<Value>) -> Value {
         let (fmt, arg) = match value {
             None => ("\n", None),
@@ -112,6 +125,7 @@ impl<'a> FunctionEmitter<'a> {
             }
             TypedKind::Call(name, args) => { let args: Vec<_> = args.iter().map(|expr| self.expr(expr)).collect(); self.call(ty, name, &args) }
             TypedKind::Bazar(value) => { let value = value.as_ref().map(|expr| self.expr(expr)); self.print(value) }
+            TypedKind::BazarFormat { format, args } => { let values = args.iter().map(|expr| self.expr(expr)).collect(); self.print_format(format, values) }
         }
     }
     fn stmt(&mut self, stmt: &TypedStmt) {

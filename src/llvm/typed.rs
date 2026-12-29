@@ -23,7 +23,7 @@ pub struct TypedExpr { pub ty: Type, pub kind: TypedKind, pub offset: usize }
 pub enum TypedKind {
     I32(i32), I64(i64), F64(f64), Bool(bool), Text(String), Var(usize),
     Unary(Unary, Box<TypedExpr>), Binary(Binary, Box<TypedExpr>, Box<TypedExpr>),
-    Call(String, Vec<TypedExpr>), Bazar(Option<Box<TypedExpr>>),
+    Call(String, Vec<TypedExpr>), Bazar(Option<Box<TypedExpr>>), BazarFormat { format: String, args: Vec<TypedExpr> },
 }
 #[derive(Clone)]
 struct Signature { params: Vec<Type>, result: Type }
@@ -103,12 +103,7 @@ impl<'a> Checker<'a> {
                 let rhs = self.expression(right, Some(lhs.ty))?;
                 self.binary(*op, lhs, rhs, offset)?
             }
-            ExprKind::Call(name, args) if name == "bazar" => {
-                if args.len() > 1 { return Err(err(offset, "native bazar currently accepts one value or no arguments; formatted calls are a future feature")); }
-                let value = args.first().map(|arg| self.expression(arg, None)).transpose()?;
-                if value.as_ref().is_some_and(|x| x.ty == Type::Unit) { return Err(err(offset, "bazar cannot print a unit value")); }
-                TypedExpr { ty: Type::Unit, kind: TypedKind::Bazar(value.map(Box::new)), offset }
-            }
+            ExprKind::Call(name, args) if name == "bazar" => self.bazar(args, offset)?,
             ExprKind::Call(name, args) => {
                 let sig = self.sigs.get(name).cloned().ok_or_else(|| err(offset, format!("unknown native function `{name}`")))?;
                 if args.len() != sig.params.len() { return Err(err(offset, format!("`{name}` expects {} argument(s), found {}", sig.params.len(), args.len()))); }
@@ -120,6 +115,49 @@ impl<'a> Checker<'a> {
             if expected != typed.ty { return Err(err(offset, format!("expected {}, found {}", expected.name(), typed.ty.name()))); }
         }
         Ok(typed)
+    }
+    fn bazar(&mut self, args: &[Expr], offset: usize) -> Result<TypedExpr, ParseError> {
+        let kind = if let Some(Expr { kind: ExprKind::Text(text), .. }) = args.first() {
+            if text.contains('\0') { return Err(err(offset, "native format string cannot contain embedded NUL")); }
+            let mut format = String::new(); let mut values = Vec::new(); let mut positional = 1;
+            let mut chars = text.chars().peekable();
+            while let Some(c) = chars.next() {
+                match c {
+                    '%' => format.push_str("%%"),
+                    '{' if chars.peek() == Some(&'{') => { chars.next(); format.push('{'); }
+                    '}' if chars.peek() == Some(&'}') => { chars.next(); format.push('}'); }
+                    '}' => return Err(err(offset, "unmatched `}` in bazar text; use `}}` for literal braces")),
+                    '{' => {
+                        let mut name = String::new(); let mut closed = false;
+                        for c in chars.by_ref() { if c == '}' { closed = true; break; } if c == '{' { return Err(err(offset, "nested braces in bazar interpolation")); } name.push(c); }
+                        if !closed { return Err(err(offset, "unclosed `{` in bazar text; use `{{` for literal braces")); }
+                        let name = name.trim();
+                        let value = if name.is_empty() {
+                            let arg = args.get(positional).ok_or_else(|| err(offset, "not enough values for bazar placeholders"))?;
+                            positional += 1; self.expression(arg, None)?
+                        } else {
+                            let local = self.lookup(name, offset)?;
+                            TypedExpr { ty: local.ty, kind: TypedKind::Var(local.id), offset }
+                        };
+                        format.push_str(match value.ty {
+                            Type::I32 => "%d", Type::I64 => "%lld", Type::F64 => "%.17g", Type::Bool | Type::Str => "%s",
+                            Type::Unit => return Err(err(offset, "bazar cannot print a unit value")),
+                        });
+                        values.push(value);
+                    }
+                    c => format.push(c),
+                }
+            }
+            if positional != args.len() { return Err(err(offset, "too many values for bazar placeholders")); }
+            format.push('\n');
+            TypedKind::BazarFormat { format, args: values }
+        } else {
+            if args.len() > 1 { return Err(err(offset, "bazar accepts one non-format value or a literal format string")); }
+            let value = args.first().map(|arg| self.expression(arg, None)).transpose()?;
+            if value.as_ref().is_some_and(|x| x.ty == Type::Unit) { return Err(err(offset, "bazar cannot print a unit value")); }
+            TypedKind::Bazar(value.map(Box::new))
+        };
+        Ok(TypedExpr { ty: Type::Unit, kind, offset })
     }
     fn binary(&self, op: Binary, lhs: TypedExpr, rhs: TypedExpr, offset: usize) -> Result<TypedExpr, ParseError> {
         let ty = lhs.ty;
@@ -254,6 +292,15 @@ mod tests {
         assert!(parse_and_check("koroche main(){ kruti i in 1 itd 3 { i=2; } }").unwrap_err().message.contains("immutable"));
         assert!(parse_and_check("koroche main(){ kruti i in 1 itd 3 {} bazar(i); }").is_err());
         assert!(parse_and_check("koroche main(){ kruti i in 1.0 itd 3.0 {} }").is_err());
+    }
+    #[test]
+    fn interpolation_validates_placeholders_and_escapes_percent() {
+        let p = parse_and_check("gaz x=42\n bazar(\"%n {x} {} {{ok}}\", true)").unwrap();
+        let TypedStmt::Expr(TypedExpr { kind: TypedKind::BazarFormat { format, args }, .. }) = &p.functions[0].body[1] else { panic!("expected format") };
+        assert_eq!(format, "%%n %d %s {ok}\n"); assert_eq!(args.len(), 2);
+        assert!(parse_and_check("bazar(\"{unknown}\")").is_err());
+        assert!(parse_and_check("bazar(\"{}\")").is_err());
+        assert!(parse_and_check("bazar(\"hello\", 1)").is_err());
     }
     #[test]
     fn checks_return_signatures() {
