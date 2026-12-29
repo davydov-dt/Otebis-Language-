@@ -3,7 +3,7 @@ use super::syntax::{Binary, Type, Unary};
 use super::typed::{TypedExpr, TypedFunction, TypedKind, TypedProgram, TypedStmt};
 use std::fmt::Write;
 
-fn ir_type(ty: Type) -> &'static str { match ty { Type::Unit => "void", Type::I32 => "i32", Type::I64 => "i64", Type::F64 => "double", Type::Bool => "i1", Type::Str => "ptr" } }
+fn ir_type(ty: Type) -> &'static str { match ty { Type::Unit => "void", Type::I32 => "i32", Type::I64 => "i64", Type::F64 => "double", Type::Bool => "i1", Type::Str | Type::String => "ptr" } }
 fn mangled(name: &str) -> String { format!("ot_f_{}", name.bytes().map(|b| format!("{b:02x}")).collect::<String>()) }
 
 #[derive(Default)]
@@ -23,15 +23,15 @@ impl Module {
 }
 
 #[derive(Clone)]
-struct Value { ty: Type, operand: String }
+struct Value { ty: Type, operand: String, temporary: bool }
 impl Value {
-    fn unit() -> Self { Self { ty: Type::Unit, operand: String::new() } }
+    fn unit() -> Self { Self { ty: Type::Unit, operand: String::new(), temporary: false } }
 }
 struct FunctionEmitter<'a> {
-    module: &'a mut Module, output: String, next_value: usize, next_label: usize, block: String, terminated: bool, loops: Vec<(String, String)>,
+    module: &'a mut Module, output: String, next_value: usize, next_label: usize, block: String, terminated: bool, loops: Vec<(String, String, usize)>, scopes: Vec<Vec<usize>>,
 }
 impl<'a> FunctionEmitter<'a> {
-    fn new(module: &'a mut Module) -> Self { Self { module, output: String::new(), next_value: 0, next_label: 0, block: "entry".into(), terminated: false, loops: Vec::new() } }
+    fn new(module: &'a mut Module) -> Self { Self { module, output: String::new(), next_value: 0, next_label: 0, block: "entry".into(), terminated: false, loops: Vec::new(), scopes: vec![Vec::new()] } }
     fn inst(&mut self, line: impl AsRef<str>) { debug_assert!(!self.terminated); writeln!(self.output, "  {}", line.as_ref()).unwrap(); }
     fn term(&mut self, line: impl AsRef<str>) { self.inst(line); self.terminated = true; }
     fn label(&mut self, label: &str) { debug_assert!(self.terminated); writeln!(self.output, "{label}:").unwrap(); self.block = label.into(); self.terminated = false; }
@@ -39,10 +39,21 @@ impl<'a> FunctionEmitter<'a> {
     fn value(&mut self, ty: Type, instruction: impl AsRef<str>) -> Value {
         let name = format!("%v{}", self.next_value); self.next_value += 1;
         self.inst(format!("{name} = {}", instruction.as_ref()));
-        Value { ty, operand: name }
+        Value { ty, operand: name, temporary: false }
     }
     fn load(&mut self, id: usize, ty: Type) -> Value { self.value(ty, format!("load {}, ptr %local{id}", ir_type(ty))) }
     fn store(&mut self, id: usize, value: &Value) { self.inst(format!("store {} {}, ptr %local{id}", ir_type(value.ty), value.operand)); }
+    fn release(&mut self, value: &Value) { if value.temporary { self.inst(format!("call void @free(ptr {})", value.operand)); } }
+    fn cleanup(&mut self, depth: usize) {
+        let ids: Vec<_> = self.scopes[depth..].iter().rev().flat_map(|scope| scope.iter().rev().copied()).collect();
+        for id in ids { let ptr = self.load(id, Type::String); self.inst(format!("call void @free(ptr {})", ptr.operand)); self.inst(format!("store ptr null, ptr %local{id}")); }
+    }
+    fn block(&mut self, statements: &[TypedStmt]) {
+        self.scopes.push(Vec::new());
+        for stmt in statements { self.stmt(stmt); }
+        if !self.terminated { self.cleanup(self.scopes.len()-1); }
+        self.scopes.pop();
+    }
     fn call(&mut self, result: Type, name: &str, values: &[Value]) -> Value {
         let args = values.iter().map(|value| format!("{} {}", ir_type(value.ty), value.operand)).collect::<Vec<_>>().join(", ");
         let instruction = format!("call {} @{}({args})", ir_type(result), mangled(name));
@@ -57,23 +68,25 @@ impl<'a> FunctionEmitter<'a> {
     fn print_format(&mut self, format: &str, values: Vec<Value>) -> Value {
         let format = self.module.text(format);
         let mut args = String::new();
-        for value in values { let v = self.printable(value); write!(args, ", {} {}", ir_type(v.ty), v.operand).unwrap(); }
+        for value in &values { let v = self.printable(value.clone()); write!(args, ", {} {}", ir_type(v.ty), v.operand).unwrap(); }
         self.inst(format!("call i32 (ptr, ...) @printf(ptr {format}{args})"));
+        for value in &values { self.release(value); }
         Value::unit()
     }
     fn print(&mut self, value: Option<Value>) -> Value {
         let (fmt, arg) = match value {
             None => ("\n", None),
-            Some(Value { ty: Type::Bool, operand }) => {
+            Some(Value { ty: Type::Bool, operand, .. }) => {
                 let a = self.module.text("true"); let b = self.module.text("false");
                 let pointer = self.value(Type::Str, format!("select i1 {operand}, ptr {a}, ptr {b}"));
                 ("%s\n", Some(pointer))
             }
-            Some(v) => (match v.ty { Type::I32 => "%d\n", Type::I64 => "%lld\n", Type::F64 => "%.17g\n", Type::Str => "%s\n", _ => unreachable!("type checker rejected unit") }, Some(v)),
+            Some(v) => (match v.ty { Type::I32 => "%d\n", Type::I64 => "%lld\n", Type::F64 => "%.17g\n", Type::Str | Type::String => "%s\n", _ => unreachable!("type checker rejected unit") }, Some(v)),
         };
         let format = self.module.text(fmt);
-        let args = arg.map_or_else(String::new, |v| format!(", {} {}", ir_type(v.ty), v.operand));
+        let args = arg.as_ref().map_or_else(String::new, |v| format!(", {} {}", ir_type(v.ty), v.operand));
         self.inst(format!("call i32 (ptr, ...) @printf(ptr {format}{args})"));
+        if let Some(value) = arg.as_ref() { self.release(value); }
         Value::unit()
     }
     fn guard_integer_division(&mut self, left: &Value, right: &Value) {
@@ -99,7 +112,7 @@ impl<'a> FunctionEmitter<'a> {
     }
     fn expr(&mut self, expr: &TypedExpr) -> Value {
         let ty = expr.ty;
-        let literal = |operand: String| Value { ty, operand };
+        let literal = |operand: String| Value { ty, operand, temporary: false };
         match &expr.kind {
             TypedKind::I32(n) => literal(n.to_string()), TypedKind::I64(n) => literal(n.to_string()),
             TypedKind::F64(n) => literal(format!("0x{:016X}", n.to_bits())), TypedKind::Bool(b) => literal(b.to_string()),
@@ -123,6 +136,16 @@ impl<'a> FunctionEmitter<'a> {
                 };
                 self.value(ty, format!("{instruction} {} {}, {}", ir_type(lhs.ty), lhs.operand, rhs.operand))
             }
+            TypedKind::MakeString(source) => {
+                let source = self.expr(source);
+                let mut value = self.value(Type::String, format!("call ptr @ot_copy_text(ptr {})", source.operand));
+                value.temporary = true; value
+            }
+            TypedKind::Length(source) => {
+                let source = self.expr(source);
+                let value = self.value(Type::I64, format!("call i64 @ot_text_len(ptr {})", source.operand));
+                self.release(&source); value
+            }
             TypedKind::Call(name, args) => { let args: Vec<_> = args.iter().map(|expr| self.expr(expr)).collect(); self.call(ty, name, &args) }
             TypedKind::Bazar(value) => { let value = value.as_ref().map(|expr| self.expr(expr)); self.print(value) }
             TypedKind::BazarFormat { format, args } => { let values = args.iter().map(|expr| self.expr(expr)).collect(); self.print_format(format, values) }
@@ -130,13 +153,14 @@ impl<'a> FunctionEmitter<'a> {
     }
     fn stmt(&mut self, stmt: &TypedStmt) {
         match stmt {
-            TypedStmt::Let(id, expression) | TypedStmt::Assign(id, expression) => { let v = self.expr(expression); self.store(*id, &v); }
-            TypedStmt::Expr(expression) => { self.expr(expression); }
+            TypedStmt::Let(id, expression) => { let v = self.expr(expression); self.store(*id, &v); if v.ty == Type::String { self.scopes.last_mut().unwrap().push(*id); } }
+            TypedStmt::Assign(id, expression) => { let v = self.expr(expression); self.store(*id, &v); }
+            TypedStmt::Expr(expression) => { let v = self.expr(expression); self.release(&v); }
             TypedStmt::Panic(message) => {
                 self.expr(message);
                 // libc exit flushes output and returns a non-zero process status.
                 // The native scalar backend has no unwinding/destructor model.
-                self.inst("call void @exit(i32 1)"); self.term("unreachable");
+                self.cleanup(0); self.inst("call void @exit(i32 1)"); self.term("unreachable");
             }
             TypedStmt::For { id, start, end, inclusive, body } => {
                 // Evaluate the bounds once, and do not increment the inclusive maximum.
@@ -147,8 +171,8 @@ impl<'a> FunctionEmitter<'a> {
                 let index = self.load(*id, ty);
                 let test = self.value(Type::Bool, format!("icmp {} {} {}, {}", if *inclusive { "sle" } else { "slt" }, ir_type(ty), index.operand, end_value.operand));
                 self.term(format!("br i1 {}, label %{work}, label %{exit}", test.operand));
-                self.label(&work); self.loops.push((exit.clone(), next.clone()));
-                for stmt in body { self.stmt(stmt); } self.loops.pop();
+                self.label(&work); self.loops.push((exit.clone(), next.clone(), self.scopes.len()));
+                self.block(body); self.loops.pop();
                 if !self.terminated { self.term(format!("br label %{next}")); }
                 self.label(&next); let index = self.load(*id, ty);
                 if *inclusive {
@@ -162,29 +186,29 @@ impl<'a> FunctionEmitter<'a> {
                 let cond = self.fresh_label(); let work = self.fresh_label(); let exit = self.fresh_label();
                 self.term(format!("br label %{cond}")); self.label(&cond);
                 let v = self.expr(condition); self.term(format!("br i1 {}, label %{work}, label %{exit}", v.operand));
-                self.label(&work); self.loops.push((exit.clone(), cond.clone()));
-                for stmt in body { self.stmt(stmt); } self.loops.pop();
+                self.label(&work); self.loops.push((exit.clone(), cond.clone(), self.scopes.len()));
+                self.block(body); self.loops.pop();
                 if !self.terminated { self.term(format!("br label %{cond}")); }
                 self.label(&exit);
             }
             TypedStmt::Break | TypedStmt::Continue => {
                 let targets = self.loops.last().expect("checked loop control");
                 let target = if matches!(stmt, TypedStmt::Break) { targets.0.clone() } else { targets.1.clone() };
-                self.term(format!("br label %{target}"));
+                let depth = targets.2; self.cleanup(depth); self.term(format!("br label %{target}"));
             }
             TypedStmt::If { condition, then_body, else_body, ends } => {
                 let v = self.expr(condition);
                 let then_label = self.fresh_label(); let else_label = self.fresh_label(); let join = self.fresh_label();
                 self.term(format!("br i1 {}, label %{then_label}, label %{else_label}", v.operand));
-                self.label(&then_label); for stmt in then_body { self.stmt(stmt); }
+                self.label(&then_label); self.block(then_body);
                 if !self.terminated { self.term(format!("br label %{join}")); }
-                self.label(&else_label); for stmt in else_body { self.stmt(stmt); }
+                self.label(&else_label); self.block(else_body);
                 if !self.terminated { self.term(format!("br label %{join}")); }
                 if !ends { self.label(&join); }
             }
             TypedStmt::Return(value) => {
                 let value = value.as_ref().map(|expr| self.expr(expr)).unwrap_or_else(Value::unit);
-                if value.ty == Type::Unit { self.term("ret void"); } else { self.term(format!("ret {} {}", ir_type(value.ty), value.operand)); }
+                self.cleanup(0); if value.ty == Type::Unit { self.term("ret void"); } else { self.term(format!("ret {} {}", ir_type(value.ty), value.operand)); }
             }
         }
     }
@@ -192,9 +216,9 @@ impl<'a> FunctionEmitter<'a> {
         let params = f.params.iter().enumerate().map(|(i, ty)| format!("{} %arg{i}", ir_type(*ty))).collect::<Vec<_>>().join(", ");
         writeln!(self.output, "define {} @{}({params}) {{\nentry:", ir_type(f.result), mangled(&f.name)).unwrap();
         for (id, ty) in f.locals.iter().enumerate() { self.inst(format!("%local{id} = alloca {}", ir_type(*ty))); }
-        for (id, ty) in f.params.iter().enumerate() { self.store(id, &Value { ty: *ty, operand: format!("%arg{id}") }); }
+        for (id, ty) in f.params.iter().enumerate() { self.store(id, &Value { ty: *ty, operand: format!("%arg{id}"), temporary: false }); }
         for stmt in &f.body { self.stmt(stmt); }
-        if !self.terminated { debug_assert_eq!(f.result, Type::Unit); self.term("ret void"); }
+        if !self.terminated { debug_assert_eq!(f.result, Type::Unit); self.cleanup(0); self.term("ret void"); }
         writeln!(self.output, "}}\n").unwrap(); self.output
     }
 }
@@ -204,6 +228,11 @@ pub fn generate(program: &TypedProgram) -> String {
     let mut module = Module::default(); let mut functions = String::new();
     for function in &program.functions { functions.push_str(&FunctionEmitter::new(&mut module).function(function)); }
     let mut out = String::from("; Generated directly from Otebis typed AST\nsource_filename = \"otebis\"\n\ndeclare i32 @printf(ptr, ...)\ndeclare void @llvm.trap()\ndeclare void @exit(i32) noreturn\n\n");
+    if program.functions.iter().any(|f| f.locals.contains(&Type::String)) || functions.contains("@ot_copy_text(") || functions.contains("@ot_text_len(") {
+        let size = if usize::BITS == 64 { "i64" } else { "i32" };
+        let wide = if usize::BITS == 64 { "  ret i64 %len" } else { "  %wide = zext i32 %len to i64\n  ret i64 %wide" };
+        writeln!(out, "declare ptr @malloc({size})\ndeclare void @free(ptr)\ndeclare {size} @strlen(ptr)\ndeclare ptr @memcpy(ptr, ptr, {size})\n\ndefine internal i64 @ot_text_len(ptr %text) {{\nentry:\n  %len = call {size} @strlen(ptr %text)\n{wide}\n}}\n\ndefine internal ptr @ot_copy_text(ptr %text) {{\nentry:\n  %len = call {size} @strlen(ptr %text)\n  %overflow = icmp eq {size} %len, -1\n  br i1 %overflow, label %bad, label %alloc\nalloc:\n  %size = add {size} %len, 1\n  %mem = call ptr @malloc({size} %size)\n  %null = icmp eq ptr %mem, null\n  br i1 %null, label %bad, label %copy\ncopy:\n  call ptr @memcpy(ptr %mem, ptr %text, {size} %size)\n  ret ptr %mem\nbad:\n  call void @llvm.trap()\n  unreachable\n}}\n").unwrap();
+    }
     module.globals(&mut out); out.push('\n'); out.push_str(&functions);
     let main = program.functions.iter().find(|f| f.name == "main").expect("checked main");
     out.push_str("define i32 @main() {\nentry:\n");

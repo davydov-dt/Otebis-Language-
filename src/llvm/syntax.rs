@@ -3,9 +3,9 @@ use super::tokens::{tokenize, Tag, Token};
 use crate::parser::ParseError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Type { Unit, I32, I64, F64, Bool, Str }
+pub enum Type { Unit, I32, I64, F64, Bool, Str, String }
 impl Type {
-    pub fn name(self) -> &'static str { match self { Self::Unit => "()", Self::I32 => "i32", Self::I64 => "i64", Self::F64 => "f64", Self::Bool => "bool", Self::Str => "str" } }
+    pub fn name(self) -> &'static str { match self { Self::Unit => "()", Self::I32 => "i32", Self::I64 => "i64", Self::F64 => "f64", Self::Bool => "bool", Self::Str => "str", Self::String => "String" } }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,7 +39,7 @@ const MAX_RECURSION: usize = 128;
 struct Parser<'a> { source: &'a str, tokens: Vec<Token<'a>>, at: usize, depth: usize }
 
 fn reserved(text: &str) -> bool {
-    matches!(text, "gaz" | "v_pol" | "koroche" | "otebis" | "tashi" | "esli" | "inache" | "poka" | "kruti" | "in" | "itd" | "hvatit" | "dalshe" | "razberi" | "zaebis" | "ne_vyvez" | "ti_pon" | "pofig" | "bazar" | "pizdec" | "poehali" | "zhdi" | "pozovi" | "true" | "false" | "i32" | "i64" | "f64" | "bool" | "str")
+    matches!(text, "gaz" | "v_pol" | "koroche" | "otebis" | "tashi" | "esli" | "inache" | "poka" | "kruti" | "in" | "itd" | "hvatit" | "dalshe" | "razberi" | "zaebis" | "ne_vyvez" | "ti_pon" | "pofig" | "bazar" | "pizdec" | "poehali" | "zhdi" | "pozovi" | "true" | "false" | "i32" | "i64" | "f64" | "bool" | "str" | "String" | "len" | "clone")
 }
 
 fn binding(op: &str) -> Option<(Binary, u8)> {
@@ -109,7 +109,7 @@ impl<'a> Parser<'a> {
     }
     fn ty(&mut self) -> Result<Type, ParseError> {
         let result = match self.current().text {
-            "i32" => Type::I32, "i64" => Type::I64, "f64" => Type::F64, "bool" => Type::Bool, "str" => Type::Str,
+            "i32" => Type::I32, "i64" => Type::I64, "f64" => Type::F64, "bool" => Type::Bool, "str" => Type::Str, "String" => Type::String,
             "(" => { self.take(); self.expect(")")?; return Ok(Type::Unit); }
             other => return Err(self.error(format!("type `{other}` is not supported by the native LLVM backend yet"))),
         };
@@ -220,7 +220,7 @@ impl<'a> Parser<'a> {
             (Tag::Number, _) => ExprKind::Number(token.text.to_owned()),
             (Tag::Literal, _) => ExprKind::Text(decode_text(&token)?),
             (Tag::Word, "true" | "false") => ExprKind::Bool(token.text == "true"),
-            (Tag::Word, name) if !reserved(name) || matches!(name, "bazar" | "pizdec") => {
+            (Tag::Word, name) if !reserved(name) || matches!(name, "bazar" | "pizdec" | "String" | "len" | "clone") => {
                 if self.eat("(") {
                     let mut args = Vec::new();
                     while !self.eat(")") { args.push(self.expr(1)?); if self.eat(")") { break; } self.expect(",")?; }
@@ -304,7 +304,7 @@ mod tests {
     }
     #[test]
     fn diagnoses_unsupported_syntax() {
-        assert!(parse_program("koroche main(x:String) {}").unwrap_err().message.contains("not supported"));
+        assert!(parse_program("koroche main(x:Vec) {}").unwrap_err().message.contains("not supported"));
         assert!(parse_program("koroche main(){ gaze = ; }").is_err());
     }
 }

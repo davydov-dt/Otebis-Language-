@@ -23,7 +23,7 @@ pub struct TypedExpr { pub ty: Type, pub kind: TypedKind, pub offset: usize }
 pub enum TypedKind {
     I32(i32), I64(i64), F64(f64), Bool(bool), Text(String), Var(usize),
     Unary(Unary, Box<TypedExpr>), Binary(Binary, Box<TypedExpr>, Box<TypedExpr>),
-    Call(String, Vec<TypedExpr>), Bazar(Option<Box<TypedExpr>>), BazarFormat { format: String, args: Vec<TypedExpr> },
+    Call(String, Vec<TypedExpr>), MakeString(Box<TypedExpr>), Length(Box<TypedExpr>), Bazar(Option<Box<TypedExpr>>), BazarFormat { format: String, args: Vec<TypedExpr> },
 }
 #[derive(Clone)]
 struct Signature { params: Vec<Type>, result: Type }
@@ -72,7 +72,7 @@ impl<'a> Checker<'a> {
             ExprKind::Unary(Unary::Not, _) => Some(Type::Bool), ExprKind::Unary(Unary::Neg, inner) => self.hint(inner),
             ExprKind::Binary(op, _, _) if comparison(*op) || logical(*op) => Some(Type::Bool),
             ExprKind::Binary(_, left, right) => self.hint(left).or_else(|| self.hint(right)),
-            ExprKind::Call(name, _) => self.sigs.get(name).map(|x| x.result).or_else(|| if name == "bazar" { Some(Type::Unit) } else { None }),
+            ExprKind::Call(name, _) => self.sigs.get(name).map(|x| x.result).or_else(|| match name.as_str() { "bazar" => Some(Type::Unit), "String" => Some(Type::String), "len" => Some(Type::I64), _ => None }),
         }
     }
     fn expression(&mut self, expr: &Expr, expected: Option<Type>) -> Result<TypedExpr, ParseError> {
@@ -102,6 +102,16 @@ impl<'a> Checker<'a> {
                 let lhs = self.expression(left, operand_type)?;
                 let rhs = self.expression(right, Some(lhs.ty))?;
                 self.binary(*op, lhs, rhs, offset)?
+            }
+            ExprKind::Call(name, args) if name == "String" => {
+                if args.len() != 1 { return Err(err(offset, "String expects one static str argument")); }
+                TypedExpr { ty: Type::String, kind: TypedKind::MakeString(Box::new(self.expression(&args[0], Some(Type::Str))?)), offset }
+            }
+            ExprKind::Call(name, args) if name == "len" => {
+                if args.len() != 1 { return Err(err(offset, "len expects one text argument")); }
+                let value = self.expression(&args[0], None)?;
+                if !matches!(value.ty, Type::Str | Type::String) { return Err(err(offset, "len expects str or String")); }
+                TypedExpr { ty: Type::I64, kind: TypedKind::Length(Box::new(value)), offset }
             }
             ExprKind::Call(name, args) if name == "bazar" => self.bazar(args, offset)?,
             ExprKind::Call(name, args) => {
@@ -140,7 +150,7 @@ impl<'a> Checker<'a> {
                             TypedExpr { ty: local.ty, kind: TypedKind::Var(local.id), offset }
                         };
                         format.push_str(match value.ty {
-                            Type::I32 => "%d", Type::I64 => "%lld", Type::F64 => "%.17g", Type::Bool | Type::Str => "%s",
+                            Type::I32 => "%d", Type::I64 => "%lld", Type::F64 => "%.17g", Type::Bool | Type::Str | Type::String => "%s",
                             Type::Unit => return Err(err(offset, "bazar cannot print a unit value")),
                         });
                         values.push(value);
@@ -185,11 +195,13 @@ impl<'a> Checker<'a> {
             StmtKind::Let { name, mutable, annotation, value } => {
                 let value = self.expression(value, *annotation)?;
                 if value.ty == Type::Unit { return Err(err(offset, "a variable cannot store unit type")); }
+                if value.ty == Type::String && matches!(value.kind, TypedKind::Var(_)) { return Err(err(offset, "moving String is not supported yet; construct a new String")); }
                 let id = self.add_var(name.clone(), value.ty, *mutable).id;
                 TypedStmt::Let(id, value)
             }
             StmtKind::Assign { name, op, value } => {
                 let var = self.lookup(name, offset)?;
+                if var.ty == Type::String { return Err(err(offset, "assigning String is not supported yet")); }
                 if !var.mutable { return Err(err(offset, format!("`{name}` is immutable; declare `gaz v_pol` to permit assignment"))); }
                 let value = self.expression(value, Some(var.ty))?;
                 let value = if let Some(op) = op { self.binary(*op, TypedExpr { ty: var.ty, kind: TypedKind::Var(var.id), offset }, value, offset)? } else { value };
@@ -257,6 +269,7 @@ pub fn check_program(program: &Program) -> Result<TypedProgram, ParseError> {
     let mut sigs = HashMap::new(); let mut names = HashSet::new(); let mut pending = Vec::new();
     for f in &program.functions {
         let params: Vec<_> = f.params.iter().map(|(_, ty)| *ty).collect();
+        if params.contains(&Type::String) || f.result == Type::String { return Err(err(f.offset, "String parameters and returns are not supported yet")); }
         if params.contains(&Type::Unit) { return Err(err(f.offset, "unit is not a valid parameter type")); }
         if !names.insert(f.name.clone()) { return Err(err(f.offset, format!("duplicate function `{}`", f.name))); }
         if f.infer_result { pending.push(f); }
@@ -271,6 +284,7 @@ pub fn check_program(program: &Program) -> Result<TypedProgram, ParseError> {
             if unresolved_calls(expr, &names, &sigs) { next.push(f); continue; }
             let mut checker = function_checker(f, &sigs, Type::Unit)?;
             let result = checker.expression(expr, None)?.ty;
+            if result == Type::String { return Err(err(f.offset, "String returns are not supported yet")); }
             sigs.insert(f.name.clone(), Signature { params: f.params.iter().map(|(_, ty)| *ty).collect(), result });
         }
         if next.len() == count { return Err(err(next[0].offset, "recursive or mutually dependent functions need explicit `-> Type` return annotations")); }
@@ -349,5 +363,20 @@ mod tests {
     fn checks_return_signatures() {
         assert!(parse_and_check("koroche f()->i32 {} koroche main(){}").unwrap_err().message.contains("does not return"));
         assert!(parse_and_check("koroche f(n:i32)->i32 { otebis n; } koroche main(){ bazar(f(true)); }").is_err());
+    }
+}
+
+#[cfg(test)]
+mod string_tests {
+    use super::*;
+    #[test]
+    fn owned_string_rejects_unsupported_aliases_and_escapes() {
+        for (src,msg) in [
+            ("gaz a=String(\"a\"); gaz b=a", "moving String"),
+            ("gaz v_pol a=String(\"a\"); a=String(\"b\")", "assigning String"),
+            ("koroche f(s:String){}\nkoroche main(){}", "parameters and returns"),
+            ("koroche f()=String(\"a\")\nkoroche main(){}", "String returns"),
+            ("gaz a=String(42)", "expected str"),
+        ] { assert!(parse_and_check(src).unwrap_err().message.contains(msg), "{src}"); }
     }
 }

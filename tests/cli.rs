@@ -256,3 +256,28 @@ fn quickstart_example_is_executable_with_the_default_backend() {
     let result = Command::new(env!("CARGO_BIN_EXE_otebis")).current_dir(&dir.0).arg("pognali").arg(source).output().unwrap();
     assert!(result.status.success()); assert_eq!(String::from_utf8_lossy(&result.stdout), "Сумма: 55\nКвадрат семи: 49\n");
 }
+
+#[test]
+fn llvm_string_allocation_print_length_and_nested_scope_cleanup() {
+    if !llvm_tools_available() { return; }
+    let dir = TestDir::new(); let source = dir.0.join("owned.ot");
+    fs::write(&source, r#"koroche greet()->i64 {
+        gaz word = String("Привет")
+        esli true { gaz other = String("мир"); bazar("{word}, {other}!") }
+        kruti i in 1 itd 3 {
+            gaz temp = String("x")
+            esli i==1 { dalshe }
+            esli i==3 { hvatit }
+            bazar(temp)
+        }
+        otebis len(word)
+    }
+    bazar(greet())
+    bazar(String("%n"))
+    bazar(len(String("")))
+    pofig String("discarded")
+    "#).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_otebis")).current_dir(&dir.0).arg("pognali").arg(source).output().unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    assert_eq!(String::from_utf8_lossy(&result.stdout), "Привет, мир!\nx\n12\n%n\n0\n");
+}
