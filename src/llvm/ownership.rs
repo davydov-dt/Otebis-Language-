@@ -56,7 +56,11 @@ impl Ownership<'_> {
                     self.expression(condition,false,state)?;
                     let mut a=state.clone(); let mut b=state.clone();
                     self.block(then_body,&mut a)?; self.block(else_body,&mut b)?;
-                    state.live = a.live.intersection(&b.live).copied().collect();
+                    state.live = match (then_body.last().is_some_and(TypedStmt::terminates), else_body.last().is_some_and(TypedStmt::terminates)) {
+                        (true,false) => b.live,
+                        (false,true) => a.live,
+                        _ => a.live.intersection(&b.live).copied().collect(),
+                    };
                 }
                 TypedStmt::While { condition, body } => {
                     self.loop_outer.push(state.visible.clone());
@@ -112,5 +116,6 @@ mod call_tests {
             "koroche test(s:String)=len(s)>0\ngaz a=String(\"a\"); poka test(a) { hvatit }",
         ] { assert!(parse_and_check(source).is_err(), "{source}"); }
         assert!(parse_and_check("koroche id(s:String)=s\ngaz a=String(\"a\"); bazar(\"{a} {}\",id(clone(a)))").is_ok());
+        assert!(parse_and_check("koroche recurse(n:i32,s:String)->String { esli n==0 { otebis s } otebis recurse(n-1,s+\"x\") }\nbazar(recurse(3,String(\"a\")))").is_ok());
     }
 }

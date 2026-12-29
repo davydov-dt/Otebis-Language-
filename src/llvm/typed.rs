@@ -16,7 +16,7 @@ pub enum TypedStmt {
     While { condition: TypedExpr, body: Vec<TypedStmt> }, Break, Continue,
     For { id: usize, start: TypedExpr, end: TypedExpr, inclusive: bool, body: Vec<TypedStmt> },
 }
-impl TypedStmt { fn terminates(&self) -> bool { matches!(self, Self::Return(_) | Self::If { ends: true, .. } | Self::Break | Self::Continue | Self::Panic(_)) } }
+impl TypedStmt { pub(super) fn terminates(&self) -> bool { matches!(self, Self::Return(_) | Self::If { ends: true, .. } | Self::Break | Self::Continue | Self::Panic(_)) } }
 #[derive(Debug, Clone)]
 pub struct TypedExpr { pub ty: Type, pub kind: TypedKind, pub offset: usize }
 #[derive(Debug, Clone)]
