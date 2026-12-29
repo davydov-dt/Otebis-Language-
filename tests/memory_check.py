@@ -10,11 +10,11 @@ import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
-def run():
+def run_case(source,expected):
     opt = os.getenv('OTEBIS_LLVM_OPT', 'opt')
     llc = os.getenv('OTEBIS_LLVM_LLC', 'llc')
     cc = os.getenv('OTEBIS_CC', 'cc')
-    ir = subprocess.check_output(['cargo', 'run', '--locked', '--quiet', '--', 'emit-llvm', str(ROOT/'tests/ownership_stress.ot')], cwd=ROOT, text=True)
+    ir = subprocess.check_output(['cargo', 'run', '--locked', '--quiet', '--', 'emit-llvm', str(ROOT/'tests'/source)], cwd=ROOT, text=True)
     ir = 'target triple = \"x86_64-pc-linux-gnu\"\n' + '\n'.join(line[:-1] + 'sanitize_address {' if line.startswith('define ') and line.endswith('{') else line for line in ir.splitlines()) + '\n'
     with tempfile.TemporaryDirectory(prefix='otebis-asan-') as tmp:
         work = pathlib.Path(tmp)
@@ -33,9 +33,10 @@ def run():
             out = subprocess.run([exe], env=env, capture_output=True, text=True)
             if out.returncode:
                 raise RuntimeError(f'ASan/accounting failed at {level}: {out.stderr}')
-            if out.stdout != '31\n' or 'zero live at exit' not in out.stderr:
+            if out.stdout != expected + '\n' or 'zero live at exit' not in out.stderr:
                 raise RuntimeError(f'unexpected stress output: {out.stdout!r} {out.stderr!r}')
-            print(f'{level}: {out.stdout.strip()}; {out.stderr.strip()}')
+            print(f'{source} {level}: {out.stdout.strip()}; {out.stderr.strip()}')
 
 if __name__ == '__main__':
-    run()
+    run_case('ownership_stress.ot','31')
+    run_case('result_stress.ot','145000')

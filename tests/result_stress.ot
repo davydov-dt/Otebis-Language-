@@ -1,0 +1,29 @@
+koroche choose(i:i32)->Result<String,String> {
+    esli i%2==0 { otebis zaebis(String("ok")) }
+    otebis ne_vyvez(String("error"))
+}
+koroche flow(i:i32)->Result<i64,String> {
+    gaz scope=String("scope")
+    gaz value=choose(i) ti_pon
+    otebis zaebis(len(value+scope))
+}
+koroche test(n:i32)->i64 {
+    gaz v_pol total:i64=0
+    kruti i in 1 itd n {
+        gaz v_pol x:Result<String,str> = zaebis(String("first"))
+        x=ne_vyvez("static")
+        x=zaebis(String("owned"))
+        x=x
+        razberi x {zaebis(v)=>{total+=len(v)} ne_vyvez(v)=>{total+=len(v)}}
+        gaz v_pol r=choose(i)
+        r=choose(i+1)
+        razberi r {zaebis(v)=>{total+=len(v)} ne_vyvez(v)=>{total+=len(v)}}
+        razberi flow(i) {zaebis(v)=>{total+=v} ne_vyvez(v)=>{total+=len(v)}}
+        pofig choose(i)
+        gaz saved:Result<str,String> = zaebis("static")
+        gaz discarded:Result<String,str> = ne_vyvez("static error")
+        gaz dropped:Result<i64,String> = ne_vyvez(String("drop"))
+    }
+    otebis total
+}
+bazar(test(10000))
