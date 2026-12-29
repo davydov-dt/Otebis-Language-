@@ -19,6 +19,7 @@ fn keyword(word: &str) -> Option<&'static str> {
         "razberi" => "match",
         "zaebis" => "Ok",
         "ne_vyvez" => "Err",
+        "ti_pon" => "?",
         _ => return None,
     })
 }
@@ -85,6 +86,11 @@ mod tests {
     fn lowers_result_constructors_and_unit_return() {
         assert_eq!(lower("otebis zaebis(42); otebis ne_vyvez(\"oops\"); otebis /* done */ zaebis;").unwrap(),
                    "return Ok(42); return Err(\"oops\"); return /* done */ ();");
+    }
+
+    #[test]
+    fn lowers_ti_pon_to_error_propagation() {
+        assert_eq!(lower("gaz n = input.parse::<i32>() ti_pon;").unwrap(), "let n = input.parse::<i32>() ?;");
     }
 
     #[test]
