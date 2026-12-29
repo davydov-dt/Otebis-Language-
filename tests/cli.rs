@@ -16,7 +16,7 @@ fn emit_command_lowers_source() {
     let dir = TestDir::new();
     let input = dir.0.join("demo.ot");
     fs::write(&input, "koroche main() { gaz x = 1; otebis zaebis; }").unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_otebis")).arg("emit").arg(&input).output().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_otebis")).arg("emit-rust").arg(&input).output().unwrap();
     assert!(output.status.success());
     assert_eq!(String::from_utf8_lossy(&output.stdout), "fn main() { let x = 1; return (); }");
 }
@@ -26,7 +26,7 @@ fn emit_reports_original_source_position() {
     let dir = TestDir::new();
     let input = dir.0.join("bad.ot");
     fs::write(&input, "koroche main() { gaz x = [1); }").unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_otebis")).arg("emit").arg(&input).output().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_otebis")).arg("emit-rust").arg(&input).output().unwrap();
     assert!(!output.status.success());
     let error = String::from_utf8_lossy(&output.stderr);
     assert!(error.contains("bad.ot:1:"), "{error}");
@@ -45,7 +45,7 @@ fn soberi_compiles_and_runs_native_code() {
     bazar("size {}", std::mem::size_of::<Result<u8,u16>>());
     otebis zaebis;
 }"#).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_otebis")).arg("soberi").arg(&input).arg("-o").arg(&binary).output().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_otebis")).args(["soberi", "--backend", "rust"]).arg(&input).arg("-o").arg(&binary).output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let run = Command::new(&binary).output().unwrap();
     assert!(run.status.success());
@@ -73,7 +73,7 @@ fn pognali_forwards_arguments_and_exit_code() {
         bazar(arg);
         std::process::exit(7);
     }"#).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_otebis")).current_dir(&dir.0).arg("pognali").arg(&input).arg("--").arg("a value with spaces").output().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_otebis")).current_dir(&dir.0).args(["pognali", "--backend", "rust"]).arg(&input).arg("--").arg("a value with spaces").output().unwrap();
     assert_eq!(output.status.code(), Some(7), "{}", String::from_utf8_lossy(&output.stderr));
     assert_eq!(String::from_utf8_lossy(&output.stdout), "a value with spaces\n");
 }
@@ -84,11 +84,11 @@ fn prover_checks_without_a_binary_and_rejects_moved_values() {
     let input = dir.0.join("check.ot");
     fs::write(&input, "koroche main() { gaz s = String::from(\"hello\"); bazar(s); }").unwrap();
     let tool = env!("CARGO_BIN_EXE_otebis");
-    let output = Command::new(tool).current_dir(&dir.0).arg("prover").arg(&input).output().unwrap();
+    let output = Command::new(tool).current_dir(&dir.0).args(["prover", "--backend", "rust"]).arg(&input).output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     assert!(!dir.0.join("otebis-out").exists());
     fs::write(&input, "koroche main() { gaz s = String::from(\"hello\"); gaz other = s; bazar(s); bazar(other); }").unwrap();
-    let output = Command::new(tool).current_dir(&dir.0).arg("prover").arg(&input).output().unwrap();
+    let output = Command::new(tool).current_dir(&dir.0).args(["prover", "--backend", "rust"]).arg(&input).output().unwrap();
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("E0382"), "{}", String::from_utf8_lossy(&output.stderr));
     assert!(String::from_utf8_lossy(&output.stderr).contains("ти куда полез?"));
@@ -99,7 +99,7 @@ fn examples_execute_correctly() {
     let dir = TestDir::new();
     for (name, expected) in [("sum.ot", "55\n"), ("results.ot", "zaebis: 42\nne_vyvez: a positive number is required\nne_vyvez: invalid digit found in string\n"), ("loops.ot", "12\n")] {
         let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples").join(name);
-        let result = Command::new(env!("CARGO_BIN_EXE_otebis")).current_dir(&dir.0).arg("pognali").arg(source).output().unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_otebis")).current_dir(&dir.0).args(["pognali", "--backend", "rust"]).arg(source).output().unwrap();
         assert!(result.status.success(), "{name}: {}", String::from_utf8_lossy(&result.stderr));
         assert_eq!(String::from_utf8_lossy(&result.stdout), expected, "{name}");
     }
@@ -236,4 +236,15 @@ fn llvm_pizdec_is_a_terminating_native_statement() {
     fs::write(&source, "koroche fail()->i32 { gaz code=7; pizdec(\"pizdec {code}\") }\nbazar(fail())\n").unwrap();
     let result = Command::new(env!("CARGO_BIN_EXE_otebis")).current_dir(&dir.0).args(["pognali", "--backend", "llvm"]).arg(source).output().unwrap();
     assert_eq!(result.status.code(), Some(1), "{}", String::from_utf8_lossy(&result.stderr)); assert_eq!(String::from_utf8_lossy(&result.stdout), "pizdec 7\n");
+}
+
+#[test]
+fn default_backend_is_direct_llvm_and_rust_is_opt_in() {
+    let dir = TestDir::new(); let source = dir.0.join("default.ot");
+    fs::write(&source, "gaz x = 42\nbazar(\"Ответ: {x}\")\n").unwrap();
+    let emit = Command::new(env!("CARGO_BIN_EXE_otebis")).env("OTEBIS_RUSTC", "__invalid_rustc_path__").arg("emit").arg(&source).output().unwrap();
+    assert!(emit.status.success()); assert!(String::from_utf8_lossy(&emit.stdout).starts_with("; Generated directly from Otebis typed AST"));
+    if !llvm_tools_available() { return; }
+    let run = Command::new(env!("CARGO_BIN_EXE_otebis")).env("OTEBIS_RUSTC", "__invalid_rustc_path__").current_dir(&dir.0).arg("pognali").arg(source).output().unwrap();
+    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr)); assert_eq!(String::from_utf8_lossy(&run.stdout), "Ответ: 42\n");
 }

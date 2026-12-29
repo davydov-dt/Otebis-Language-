@@ -19,7 +19,7 @@ fn source_to_llvm(path: &Path) -> Result<String, String> {
 }
 
 fn help() {
-    println!("otebis {}\n\nUsage: otebis <command>\n\n  soberi <file.ot> [-o PATH] [--backend rust|llvm] [--debug]   Build a native executable\n  pognali <file.ot> [-- args...]   Build and run a native executable\n  prover <file.ot> [--backend rust|llvm]  Type-check without linking or running\n  emit-llvm <file.ot>   Print directly generated LLVM IR\n  emit <file.ot>   Print the generated Rust compatibility source\n  --version        Display compiler version\n  --help           Show this help", otebis::VERSION);
+    println!("otebis {}\n\nUsage: otebis <command>\n\n  Default backend: LLVM (direct native code). Select --backend rust for compatibility.\n  soberi <file.ot> [-o PATH] [--backend rust|llvm] [--debug]   Build a native executable\n  pognali <file.ot> [-- args...]   Build and run a native executable\n  prover <file.ot> [--backend rust|llvm]  Type-check without linking or running\n  emit / emit-llvm <file.ot>   Print directly generated LLVM IR\n  emit-rust <file.ot>   Print the generated Rust compatibility source\n  --version        Display compiler version\n  --help           Show this help", otebis::VERSION);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -50,7 +50,7 @@ fn build_args(args: &[OsString]) -> Result<(PathBuf, PathBuf, bool, Backend), St
     }
     let input = input.ok_or_else(|| "Usage: otebis soberi <file.ot> [-o PATH] [--backend rust|llvm] [--debug]".to_owned())?;
     let output = match output { Some(path) => path, None => otebis::backend::default_output(&input)? };
-    Ok((input, output, debug, backend.unwrap_or(Backend::Rust)))
+    Ok((input, output, debug, backend.unwrap_or(Backend::Llvm)))
 }
 
 fn compile(input: &Path, output: &Path, debug: bool, backend: Backend) -> Result<(), String> {
@@ -69,7 +69,7 @@ fn check_args(args: &[OsString]) -> Result<(PathBuf, Backend), String> {
         else { return Err("Usage: otebis prover <file.ot> [--backend rust|llvm]".into()); }
         at += 1;
     }
-    Ok((input.ok_or_else(|| "Usage: otebis prover <file.ot> [--backend rust|llvm]".to_owned())?, backend.unwrap_or(Backend::Rust)))
+    Ok((input.ok_or_else(|| "Usage: otebis prover <file.ot> [--backend rust|llvm]".to_owned())?, backend.unwrap_or(Backend::Llvm)))
 }
 
 fn dispatch(args: Vec<OsString>) -> Result<ExitCode, String> {
@@ -103,12 +103,12 @@ fn dispatch(args: Vec<OsString>) -> Result<ExitCode, String> {
             }
             println!("zaebis: {} checked", input.display());
         }
-        "emit-llvm" => {
+        "emit" | "emit-llvm" => {
             if args.len() != 2 { return Err("Usage: otebis emit-llvm <file.ot>".into()); }
             print!("{}", source_to_llvm(Path::new(&args[1]))?);
         }
-        "emit" => {
-            if args.len() != 2 { return Err("Usage: otebis emit <file.ot>".into()); }
+        "emit-rust" => {
+            if args.len() != 2 { return Err("Usage: otebis emit-rust <file.ot>".into()); }
             print!("{}", source_to_rust(Path::new(&args[1]))?);
         }
         _ => return Err(format!("ne_vyvez: unknown command `{command}`; run `otebis --help`")),

@@ -24,7 +24,7 @@ def run():
     with tempfile.TemporaryDirectory(prefix="otebis-benchmark-") as temp:
         dirpath = pathlib.Path(temp)
         ot, rs = [dirpath / (binary + suffix) for binary in ("otebis", "rust")]
-        subprocess.run(["cargo", "run", "--release", "--locked", "--", "soberi", str(ROOT / "benchmarks/native.ot"), "-o", str(ot)], cwd=ROOT, check=True)
+        subprocess.run(["cargo", "run", "--release", "--locked", "--", "soberi", "--backend", "rust", str(ROOT / "benchmarks/native.ot"), "-o", str(ot)], cwd=ROOT, check=True)
         subprocess.run([rustc, "--edition=2021", "--crate-name", "ot_program", "--crate-type", "bin", "-Copt-level=3", str(ROOT / "benchmarks/native.rs"), "-o", str(rs)], check=True)
         commands = {"Otebis": [str(ot), str(args.iterations)], "Rust": [str(rs), str(args.iterations)]}
         warmups = {label: subprocess.check_output(cmd) for label, cmd in commands.items()}
