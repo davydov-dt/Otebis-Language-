@@ -56,10 +56,10 @@ pub fn lower(source: &str) -> Result<String, ParseError> {
     let mut display_arg = None;
     for (index, token) in tree.tokens.iter().enumerate() {
         let text = token.text(source);
-        if token.kind == Kind::Identifier && text == "bazar" {
+        if token.kind == Kind::Identifier && matches!(text, "bazar" | "pizdec") {
             let next = tree.tokens[index + 1..].iter().position(|t| t.kind != Kind::Trivia).map(|offset| index + 1 + offset);
             if let Some(open) = next.filter(|&i| tree.tokens[i].text(source) == "(") {
-                output.push_str("println!");
+                output.push_str(if text == "bazar" { "println!" } else { "panic!" });
                 if call_arguments(source, &tree.tokens, open) == 1 { display_arg = Some(open); }
                 continue;
             }
@@ -139,6 +139,12 @@ mod tests {
         assert_eq!(lower("bazar(speed); bazar(\"x {}\", f(1,2)); bazar(); bazar({ foo(1,2) });").unwrap(),
                    "println!(\"{}\", speed); println!(\"x {}\", f(1,2)); println!(); println!(\"{}\", { foo(1,2) });");
         assert_eq!(lower("bazar(\"literal {braces}\",);").unwrap(), "println!(\"{}\", \"literal {braces}\",);");
+    }
+
+    #[test]
+    fn pizdec_panics_with_context() {
+        assert_eq!(lower("pizdec(\"bad\"); pizdec(\"oops {}\", x);").unwrap(),
+                   "panic!(\"{}\", \"bad\"); panic!(\"oops {}\", x);");
     }
 
     #[test]
