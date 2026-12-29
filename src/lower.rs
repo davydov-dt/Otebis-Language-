@@ -1,5 +1,5 @@
 //! Lower Otebis tokens into native Rust source, preserving all trivia and literals.
-use crate::lexer::{Kind, Token};
+use crate::lexer::Kind;
 use crate::parser::{parse, ParseError};
 
 fn keyword(word: &str) -> Option<&'static str> {
@@ -25,27 +25,11 @@ fn keyword(word: &str) -> Option<&'static str> {
     })
 }
 
-// Count top-level arguments in a balanced call. Commas inside nested groups
-// and strings are ignored. Trailing commas do not create an argument.
-fn call_arguments(source: &str, tokens: &[Token], open: usize) -> usize {
-    let mut depth = 0usize;
-    let mut count = 0usize;
-    let mut nonempty = false;
-    for t in &tokens[open + 1..] {
-        if t.kind == Kind::Trivia { continue; }
-        if t.kind == Kind::Punctuation {
-            match t.text(source) {
-                "(" | "[" | "{" => { depth += 1; nonempty = true; continue; }
-                ")" if depth == 0 => break,
-                ")" | "]" | "}" => { depth -= 1; continue; }
-                "," if depth == 0 => { if nonempty { count += 1; } nonempty = false; continue; }
-                _ => {}
-            }
-        }
-        nonempty = true;
-    }
-    count + usize::from(nonempty)
-}
+// Delegate argument parsing to Rust's macro expression matcher, rather
+// than mistaking a comma in `f::<A, B>()` for a format argument. Declaring
+// these helpers at the end preserves original source line numbers.
+const BAZAR: &str = "\n#[macro_export] macro_rules! __otebis_bazar { () => { ::std::println!() }; ($value:expr $(,)?) => { ::std::println!(\"{}\", $value) }; ($fmt:literal, $($args:tt)+) => { ::std::println!($fmt, $($args)+) }; }\n";
+const PIZDEC: &str = "\n#[macro_export] macro_rules! __otebis_pizdec { () => { ::std::panic!(\"pizdec\") }; ($value:expr $(,)?) => { ::std::panic!(\"{}\", $value) }; ($fmt:literal, $($args:tt)+) => { ::std::panic!($fmt, $($args)+) }; }\n";
 
 /// Lower source to Rust. The backend performs the complete Rust grammar and
 /// type/borrow checks; this front end owns Otebis keywords and structured syntax.
@@ -53,14 +37,19 @@ fn call_arguments(source: &str, tokens: &[Token], open: usize) -> usize {
 pub fn lower(source: &str) -> Result<String, ParseError> {
     let tree = parse(source)?;
     let mut output = String::with_capacity(source.len());
-    let mut display_arg = None;
+    let (mut uses_bazar, mut uses_pizdec) = (false, false);
     for (index, token) in tree.tokens.iter().enumerate() {
         let text = token.text(source);
         if token.kind == Kind::Identifier && matches!(text, "bazar" | "pizdec") {
             let next = tree.tokens[index + 1..].iter().position(|t| t.kind != Kind::Trivia).map(|offset| index + 1 + offset);
-            if let Some(open) = next.filter(|&i| tree.tokens[i].text(source) == "(") {
-                output.push_str(if text == "bazar" { "println!" } else { "panic!" });
-                if call_arguments(source, &tree.tokens, open) == 1 { display_arg = Some(open); }
+            if next.is_some_and(|i| tree.tokens[i].text(source) == "(") {
+                if text == "bazar" {
+                    uses_bazar = true;
+                    output.push_str("crate::__otebis_bazar!");
+                } else {
+                    uses_pizdec = true;
+                    output.push_str("crate::__otebis_pizdec!");
+                }
                 continue;
             }
         }
@@ -78,11 +67,9 @@ pub fn lower(source: &str) -> Result<String, ParseError> {
         } else {
             text
         });
-        if display_arg == Some(index) {
-            output.push_str("\"{}\", ");
-            display_arg = None;
-        }
     }
+    if uses_bazar { output.push_str(BAZAR); }
+    if uses_pizdec { output.push_str(PIZDEC); }
     Ok(output)
 }
 
@@ -136,15 +123,15 @@ mod tests {
 
     #[test]
     fn bazar_handles_values_formatting_and_nested_calls() {
-        assert_eq!(lower("bazar(speed); bazar(\"x {}\", f(1,2)); bazar(); bazar({ foo(1,2) });").unwrap(),
-                   "println!(\"{}\", speed); println!(\"x {}\", f(1,2)); println!(); println!(\"{}\", { foo(1,2) });");
-        assert_eq!(lower("bazar(\"literal {braces}\",);").unwrap(), "println!(\"{}\", \"literal {braces}\",);");
+        let lowered = lower("bazar(speed); bazar(\"x {}\", f(1,2)); bazar(); bazar({ foo(1,2) });").unwrap();
+        assert_eq!(lowered, "crate::__otebis_bazar!(speed); crate::__otebis_bazar!(\"x {}\", f(1,2)); crate::__otebis_bazar!(); crate::__otebis_bazar!({ foo(1,2) });".to_owned() + BAZAR);
+        assert!(lower("bazar(std::mem::size_of::<Result<u8,u16>>());").unwrap().contains("__otebis_bazar!(std::mem::size_of::<Result<u8,u16>>())"));
     }
 
     #[test]
     fn pizdec_panics_with_context() {
         assert_eq!(lower("pizdec(\"bad\"); pizdec(\"oops {}\", x);").unwrap(),
-                   "panic!(\"{}\", \"bad\"); panic!(\"oops {}\", x);");
+                   "crate::__otebis_pizdec!(\"bad\"); crate::__otebis_pizdec!(\"oops {}\", x);".to_owned() + PIZDEC);
     }
 
     #[test]
