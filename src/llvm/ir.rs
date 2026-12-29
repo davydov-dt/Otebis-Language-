@@ -118,6 +118,16 @@ impl<'a> FunctionEmitter<'a> {
         match stmt {
             TypedStmt::Let(id, expression) | TypedStmt::Assign(id, expression) => { let v = self.expr(expression); self.store(*id, &v); }
             TypedStmt::Expr(expression) => { self.expr(expression); }
+            TypedStmt::If { condition, then_body, else_body, ends } => {
+                let v = self.expr(condition);
+                let then_label = self.fresh_label(); let else_label = self.fresh_label(); let join = self.fresh_label();
+                self.term(format!("br i1 {}, label %{then_label}, label %{else_label}", v.operand));
+                self.label(&then_label); for stmt in then_body { self.stmt(stmt); }
+                if !self.terminated { self.term(format!("br label %{join}")); }
+                self.label(&else_label); for stmt in else_body { self.stmt(stmt); }
+                if !self.terminated { self.term(format!("br label %{join}")); }
+                if !ends { self.label(&join); }
+            }
             TypedStmt::Return(value) => {
                 let value = value.as_ref().map(|expr| self.expr(expr)).unwrap_or_else(Value::unit);
                 if value.ty == Type::Unit { self.term("ret void"); } else { self.term(format!("ret {} {}", ir_type(value.ty), value.operand)); }

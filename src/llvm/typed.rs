@@ -10,7 +10,11 @@ pub struct TypedFunction {
     pub name: String, pub params: Vec<Type>, pub result: Type, pub locals: Vec<Type>, pub body: Vec<TypedStmt>,
 }
 #[derive(Debug, Clone)]
-pub enum TypedStmt { Let(usize, TypedExpr), Assign(usize, TypedExpr), Return(Option<TypedExpr>), Expr(TypedExpr) }
+pub enum TypedStmt {
+    Let(usize, TypedExpr), Assign(usize, TypedExpr), Return(Option<TypedExpr>), Expr(TypedExpr),
+    If { condition: TypedExpr, then_body: Vec<TypedStmt>, else_body: Vec<TypedStmt>, ends: bool },
+}
+impl TypedStmt { fn terminates(&self) -> bool { matches!(self, Self::Return(_) | Self::If { ends: true, .. }) } }
 #[derive(Debug, Clone)]
 pub struct TypedExpr { pub ty: Type, pub kind: TypedKind, pub offset: usize }
 #[derive(Debug, Clone)]
@@ -122,6 +126,19 @@ impl<'a> Checker<'a> {
         if !valid { return Err(err(offset, format!("operator {op:?} cannot combine {} and {}", lhs.ty.name(), rhs.ty.name()))); }
         Ok(TypedExpr { ty: if comparison(op) || logical(op) { Type::Bool } else { ty }, kind: TypedKind::Binary(op, Box::new(lhs), Box::new(rhs)), offset })
     }
+    fn block(&mut self, statements: &[Stmt], scoped: bool) -> Result<(Vec<TypedStmt>, bool), ParseError> {
+        if scoped { self.vars.push(HashMap::new()); }
+        let result = (|| {
+            let mut output = Vec::new(); let mut ends = false;
+            for stmt in statements {
+                if ends { return Err(err(stmt.offset, "statement is unreachable after terminating control flow")); }
+                let typed = self.statement(stmt)?; ends = typed.terminates(); output.push(typed);
+            }
+            Ok((output, ends))
+        })();
+        if scoped { self.vars.pop(); }
+        result
+    }
     fn statement(&mut self, stmt: &Stmt) -> Result<TypedStmt, ParseError> {
         let offset = stmt.offset;
         Ok(match &stmt.kind {
@@ -137,6 +154,12 @@ impl<'a> Checker<'a> {
                 let value = self.expression(value, Some(var.ty))?;
                 let value = if let Some(op) = op { self.binary(*op, TypedExpr { ty: var.ty, kind: TypedKind::Var(var.id), offset }, value, offset)? } else { value };
                 TypedStmt::Assign(var.id, value)
+            }
+            StmtKind::If { condition, then_body, else_body } => {
+                let condition = self.expression(condition, Some(Type::Bool))?;
+                let (then_body, then_ends) = self.block(then_body, true)?;
+                let (else_body, else_ends) = self.block(else_body.as_deref().unwrap_or(&[]), true)?;
+                TypedStmt::If { condition, then_body, else_body, ends: then_ends && else_ends }
             }
             StmtKind::Return(value) => {
                 let value = value.as_ref().map(|value| self.expression(value, Some(self.result))).transpose()?;
@@ -164,14 +187,7 @@ pub fn check_program(program: &Program) -> Result<TypedProgram, ParseError> {
             if checker.vars[0].contains_key(name) { return Err(err(f.offset, format!("duplicate parameter `{name}`"))); }
             checker.add_var(name.clone(), *ty, false);
         }
-        let mut body = Vec::new();
-        let mut returned = false;
-        for stmt in &f.body {
-            if returned { return Err(err(stmt.offset, "statement is unreachable after otebis")); }
-            let typed = checker.statement(stmt)?;
-            returned = matches!(typed, TypedStmt::Return(_));
-            body.push(typed);
-        }
+        let (body, returned) = checker.block(&f.body, false)?;
         if !returned && f.result != Type::Unit { return Err(err(f.offset, format!("function `{}` does not return {}", f.name, f.result.name()))); }
         functions.push(TypedFunction { name: f.name.clone(), params: sigs[&f.name].params.clone(), result: f.result, locals: checker.locals, body });
     }
@@ -199,6 +215,13 @@ mod tests {
             ("bazar(\"hello\\0there\");", "embedded NUL"),
         ] { let program = format!("koroche main() {{ {s} }}"); assert!(parse_and_check(&program).unwrap_err().message.contains(msg), "{program}"); }
         assert!(parse_and_check("koroche main() { gaz min:i32 = -2147483648; bazar(min); }").is_ok());
+    }
+    #[test]
+    fn checks_branch_scopes_and_complete_returns() {
+        assert!(parse_and_check("koroche f(x:bool)->i32 { esli x { otebis 1; } inache { otebis 2; } } koroche main(){ bazar(f(true)); }").is_ok());
+        assert!(parse_and_check("koroche f(x:bool)->i32 { esli x { otebis 1; } } koroche main(){}").is_err());
+        assert!(parse_and_check("koroche main(){ esli true { gaz n = 1; } bazar(n); }").is_err());
+        assert!(parse_and_check("koroche main(){ esli 1 { bazar(1); } }").is_err());
     }
     #[test]
     fn checks_return_signatures() {

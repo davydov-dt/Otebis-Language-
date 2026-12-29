@@ -144,3 +144,13 @@ fn llvm_backend_builds_and_runs_without_rustc() {
     let out = Command::new(binary).output().unwrap();
     assert!(out.status.success()); assert_eq!(String::from_utf8_lossy(&out.stdout), "42\n0.5\nfalse\nПривет LLVM\n");
 }
+
+#[test]
+fn llvm_branching_and_early_returns_are_native() {
+    if !llvm_tools_available() { return; }
+    let dir = TestDir::new(); let source = dir.0.join("branches.ot");
+    fs::write(&source, "koroche classify(x:i32)->i32 { esli x>0 { otebis 1; } inache esli x<0 { otebis -1; } inache { otebis 0; } } koroche main(){ bazar(classify(1)); bazar(classify(0)); bazar(classify(-1)); }").unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_otebis")).current_dir(&dir.0).args(["pognali", "--backend", "llvm"]).arg(source).output().unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    assert_eq!(String::from_utf8_lossy(&result.stdout), "1\n0\n-1\n");
+}
