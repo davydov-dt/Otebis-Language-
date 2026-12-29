@@ -15,6 +15,7 @@ fn keyword(word: &str) -> Option<&'static str> {
         "kruti" => "for",
         "hvatit" => "break",
         "dalshe" => "continue",
+        "itd" => "..=",
         _ => return None,
     })
 }
@@ -56,6 +57,11 @@ mod tests {
     fn lowers_loops_and_loop_control() {
         assert_eq!(lower("poka ready { kruti i in items { esli i == 0 { dalshe; } hvatit; } }").unwrap(),
                    "while ready { for i in items { if i == 0 { continue; } break; } }");
+    }
+
+    #[test]
+    fn lowers_inclusive_itd_range() {
+        assert_eq!(lower("kruti i in 1 itd 10 { } ").unwrap(), "for i in 1 ..= 10 { } ");
     }
 
     #[test]
