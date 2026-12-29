@@ -16,6 +16,7 @@ fn keyword(word: &str) -> Option<&'static str> {
         "hvatit" => "break",
         "dalshe" => "continue",
         "itd" => "..=",
+        "razberi" => "match",
         _ => return None,
     })
 }
@@ -62,6 +63,11 @@ mod tests {
     #[test]
     fn lowers_inclusive_itd_range() {
         assert_eq!(lower("kruti i in 1 itd 10 { } ").unwrap(), "for i in 1 ..= 10 { } ");
+    }
+
+    #[test]
+    fn lowers_razberi_patterns() {
+        assert_eq!(lower("razberi n { 0 => 10, _ => 5 }").unwrap(), "match n { 0 => 10, _ => 5 }");
     }
 
     #[test]
