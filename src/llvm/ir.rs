@@ -176,7 +176,7 @@ impl<'a> FunctionEmitter<'a> {
             TypedStmt::Panic(message) => {
                 self.expr(message);
                 // libc exit flushes output and returns a non-zero process status.
-                // The native scalar backend has no unwinding/destructor model.
+                // There is no stack unwinding; release current-function owners.
                 self.cleanup(0); self.inst("call void @exit(i32 1)"); self.term("unreachable");
             }
             TypedStmt::For { id, start, end, inclusive, body } => {

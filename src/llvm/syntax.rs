@@ -1,4 +1,4 @@
-//! Real grammar/AST for native scalar functions and expressions.
+//! Real grammar/AST for native functions and expressions.
 use super::tokens::{tokenize, Tag, Token};
 use crate::parser::ParseError;
 

@@ -1,0 +1,9 @@
+koroche greet(name:String) = "Привет, " + name + "!"
+
+gaz name = String("Оля")
+gaz greeting = greet(clone(name))
+bazar(greeting)
+bazar("Байтов в имени: {name} = {}", len(name))
+gaz moved = greeting
+// bazar(greeting) здесь вызовет ошибку использования перемещённого значения
+bazar(moved)
