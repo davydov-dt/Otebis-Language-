@@ -1,7 +1,7 @@
 use std::env;
 use std::ffi::OsString;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 fn source_to_rust(path: &Path) -> Result<String, String> {
@@ -12,7 +12,28 @@ fn source_to_rust(path: &Path) -> Result<String, String> {
 }
 
 fn help() {
-    println!("otebis {}\n\nUsage: otebis <command>\n\n  emit <file.ot>   Print the generated Rust source\n  --version        Display compiler version\n  --help           Show this help", otebis::VERSION);
+    println!("otebis {}\n\nUsage: otebis <command>\n\n  soberi <file.ot> [-o PATH] [--debug]   Build a native executable\n  emit <file.ot>   Print the generated Rust source\n  --version        Display compiler version\n  --help           Show this help", otebis::VERSION);
+}
+
+fn build_args(args: &[OsString]) -> Result<(PathBuf, PathBuf, bool), String> {
+    let input = args.first().ok_or_else(|| "Usage: otebis soberi <file.ot> [-o PATH] [--debug]".to_owned())?;
+    let input = PathBuf::from(input);
+    let mut output = None;
+    let mut debug = false;
+    let mut at = 1;
+    while at < args.len() {
+        match args[at].to_str() {
+            Some("-o" | "--output") if output.is_none() => {
+                at += 1;
+                output = Some(PathBuf::from(args.get(at).ok_or_else(|| "ne_vyvez: missing output path".to_owned())?));
+            }
+            Some("--debug") => debug = true,
+            _ => return Err(format!("ne_vyvez: unexpected build argument `{}`", args[at].to_string_lossy())),
+        }
+        at += 1;
+    }
+    let output = match output { Some(path) => path, None => otebis::backend::default_output(&input)? };
+    Ok((input, output, debug))
 }
 
 fn dispatch(args: Vec<OsString>) -> Result<ExitCode, String> {
@@ -23,6 +44,12 @@ fn dispatch(args: Vec<OsString>) -> Result<ExitCode, String> {
     match command {
         "--version" | "-V" => println!("otebis {}", otebis::VERSION),
         "--help" | "-h" | "help" => help(),
+        "soberi" | "build" => {
+            let (input, output, debug) = build_args(&args[1..])?;
+            let rust = source_to_rust(&input)?;
+            otebis::backend::compile(&input, &rust, &output, debug)?;
+            println!("zaebis: {}", output.display());
+        }
         "emit" => {
             if args.len() != 2 { return Err("Usage: otebis emit <file.ot>".into()); }
             print!("{}", source_to_rust(Path::new(&args[1]))?);

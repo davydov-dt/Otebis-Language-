@@ -32,3 +32,34 @@ fn emit_reports_original_source_position() {
     assert!(error.contains("bad.ot:1:"), "{error}");
     assert!(error.contains("ne_vyvez: expected `]`, found `)`"), "{error}");
 }
+
+#[test]
+fn soberi_compiles_and_runs_native_code() {
+    let dir = TestDir::new();
+    let input = dir.0.join("demo.ot");
+    let binary = dir.0.join(format!("demo{}", std::env::consts::EXE_SUFFIX));
+    fs::write(&input, r#"koroche main() {
+    gaz v_pol sum: i32 = 0;
+    kruti i in 1 itd 10 { sum += i; }
+    bazar(sum);
+    bazar("size {}", std::mem::size_of::<Result<u8,u16>>());
+    otebis zaebis;
+}"#).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_otebis")).arg("soberi").arg(&input).arg("-o").arg(&binary).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let run = Command::new(&binary).output().unwrap();
+    assert!(run.status.success());
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(stdout.starts_with("55\nsize "), "{stdout}");
+}
+
+#[test]
+fn soberi_rejects_source_overwrite() {
+    let dir = TestDir::new();
+    let input = dir.0.join("demo.ot");
+    let source = "koroche main() {}";
+    fs::write(&input, source).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_otebis")).arg("soberi").arg(&input).arg("-o").arg(&input).output().unwrap();
+    assert!(!output.status.success());
+    assert_eq!(fs::read_to_string(input).unwrap(), source);
+}
