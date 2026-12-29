@@ -20,6 +20,7 @@ fn keyword(word: &str) -> Option<&'static str> {
         "zaebis" => "Ok",
         "ne_vyvez" => "Err",
         "ti_pon" => "?",
+        "pofig" => "let _ =",
         _ => return None,
     })
 }
@@ -91,6 +92,11 @@ mod tests {
     #[test]
     fn lowers_ti_pon_to_error_propagation() {
         assert_eq!(lower("gaz n = input.parse::<i32>() ti_pon;").unwrap(), "let n = input.parse::<i32>() ?;");
+    }
+
+    #[test]
+    fn lowers_explicit_ignored_result() {
+        assert_eq!(lower("pofig run_work();").unwrap(), "let _ = run_work();");
     }
 
     #[test]
