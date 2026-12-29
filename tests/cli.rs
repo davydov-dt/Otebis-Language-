@@ -390,3 +390,33 @@ fn llvm_ti_pon_propagates_error_and_unwraps_success() {
     assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
     assert_eq!(String::from_utf8_lossy(&result.stdout), "scope\n13\nnegative\n");
 }
+
+#[test]
+fn llvm_owning_result_moves_strings_through_variants_and_propagation() {
+    if !llvm_tools_available() { return; }
+    let dir = TestDir::new(); let source = dir.0.join("result-owned.ot");
+    fs::write(&source, r#"koroche choose(ok:bool)->Result<String,String> {
+        esli ok { otebis zaebis(String("hello")) }
+        otebis ne_vyvez(String("oops"))
+    }
+    koroche flow(ok:bool)->Result<i64,String> {
+        gaz scope=String("scope")
+        gaz message=choose(ok) ti_pon
+        bazar("{scope} {message}")
+        otebis zaebis(len(message))
+    }
+    koroche again(r:Result<String,String>)->Result<String,String> { otebis r }
+    gaz v_pol r=again(choose(true))
+    razberi r {zaebis(x)=>{bazar(x)},ne_vyvez(e)=>{bazar(e)}}
+    r=choose(false)
+    razberi r {zaebis(x)=>{bazar(x)},ne_vyvez(e)=>{bazar(e)}}
+    razberi flow(true) {zaebis(x)=>{bazar(x)},ne_vyvez(e)=>{bazar(e)}}
+    razberi flow(false) {zaebis(x)=>{bazar(x)},ne_vyvez(e)=>{bazar(e)}}
+    gaz a:Result<str,String> = zaebis("static")
+    gaz b:Result<String,str> = ne_vyvez("static error")
+    pofig choose(true)
+    "#).unwrap();
+    let result=Command::new(env!("CARGO_BIN_EXE_otebis")).current_dir(&dir.0).arg("pognali").arg(source).output().unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    assert_eq!(String::from_utf8_lossy(&result.stdout), "hello\noops\nscope hello\n5\noops\n");
+}

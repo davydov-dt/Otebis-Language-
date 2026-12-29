@@ -11,16 +11,17 @@ impl Ownership<'_> {
     fn error(expr: &TypedExpr, message: &str) -> ParseError { ParseError { offset: expr.offset, message: message.into() } }
     fn expression(&mut self, expr: &mut TypedExpr, consume: bool, state: &mut State) -> Result<(), ParseError> {
         match &mut expr.kind {
-            TypedKind::Var(id) if expr.ty == Type::String => {
+            TypedKind::Var(id) if expr.ty.owns() => {
                 let id = *id;
-                if !state.live.contains(&id) { return Err(Self::error(expr, "use of moved String; clone before moving it or reinitialize a mutable variable")); }
+                if !state.live.contains(&id) { return Err(Self::error(expr, "use of moved String or owning Result; clone String before moving it or reinitialize a mutable variable")); }
                 if consume {
                     if self.held.contains(&id) { return Err(Self::error(expr, "cannot move a String while an earlier operand of this expression reads it; clone or split the expression")); }
-                    if self.loop_outer.iter().any(|outer| outer.contains(&id)) { return Err(Self::error(expr, "moving an outer String inside a loop is not supported; use clone instead")); }
+                    if self.loop_outer.iter().any(|outer| outer.contains(&id)) { return Err(Self::error(expr, "moving an outer String or owning Result inside a loop is not supported; clone String instead")); }
                     state.live.remove(&id); expr.kind = TypedKind::MoveVar(id);
                 }
             }
-            TypedKind::Propagate {value,..} | TypedKind::ResultValue { payload:value,.. } | TypedKind::MakeString(value) | TypedKind::CloneString(value) | TypedKind::Length(value) | TypedKind::Unary(_,value) => self.expression(value,false,state)?,
+            TypedKind::Propagate {value,..} | TypedKind::ResultValue { payload:value,.. } => self.expression(value,value.ty.owns(),state)?,
+            TypedKind::MakeString(value) | TypedKind::CloneString(value) | TypedKind::Length(value) | TypedKind::Unary(_,value) => self.expression(value,false,state)?,
             TypedKind::Binary(_,left,right) => { self.expression(left,false,state)?; self.expression(right,false,state)?; }
             TypedKind::Concat(left,right) => {
                 self.expression(left,false,state)?;
@@ -28,7 +29,7 @@ impl Ownership<'_> {
                 if left.ty==Type::String { if let TypedKind::Var(id)=left.kind { self.held.push(id); } }
                 self.expression(right,false,state)?; self.held.truncate(mark);
             }
-            TypedKind::Call(_,args) => { for arg in args { self.expression(arg,arg.ty==Type::String,state)?; } }
+            TypedKind::Call(_,args) => { for arg in args { self.expression(arg,arg.ty.owns(),state)?; } }
             TypedKind::BazarFormat { args,.. } => {
                 let mark=self.held.len();
                 for arg in args {
@@ -47,12 +48,23 @@ impl Ownership<'_> {
         for stmt in body {
             match stmt {
                 TypedStmt::Let(id, expression) | TypedStmt::Assign(id, expression) => {
-                    self.expression(expression, self.locals[*id] == Type::String, state)?;
-                    if self.locals[*id] == Type::String { state.visible.insert(*id); state.live.insert(*id); }
+                    self.expression(expression, self.locals[*id].owns(), state)?;
+                    if self.locals[*id].owns() { state.visible.insert(*id); state.live.insert(*id); }
                 }
-                TypedStmt::Return(value) => { if let Some(value) = value { self.expression(value,value.ty==Type::String,state)?; } }
+                TypedStmt::Return(value) => { if let Some(value) = value { self.expression(value,value.ty.owns(),state)?; } }
                 TypedStmt::Expr(value) | TypedStmt::Panic(value) => self.expression(value,false,state)?,
-                TypedStmt::If { condition, then_body, else_body, .. } | TypedStmt::Match { value:condition, ok_body:then_body, err_body:else_body, .. } => {
+                TypedStmt::Match {value,ok_id,ok_body,err_id,err_body,..} => {
+                    self.expression(value,value.ty.owns(),state)?;
+                    let mut a=state.clone();let mut b=state.clone();
+                    for (id,branch,body) in [(*ok_id,&mut a,&mut *ok_body),(*err_id,&mut b,&mut *err_body)] {
+                        if self.locals[id].owns(){branch.visible.insert(id);branch.live.insert(id);}
+                        self.block(body,branch)?;branch.visible.remove(&id);branch.live.remove(&id);
+                    }
+                    state.live=match(ok_body.last().is_some_and(TypedStmt::terminates),err_body.last().is_some_and(TypedStmt::terminates)) {
+                        (true,false)=>b.live,(false,true)=>a.live,_=>a.live.intersection(&b.live).copied().collect(),
+                    };
+                }
+                TypedStmt::If { condition, then_body, else_body, .. } => {
                     self.expression(condition,false,state)?;
                     let mut a=state.clone(); let mut b=state.clone();
                     self.block(then_body,&mut a)?; self.block(else_body,&mut b)?;
@@ -83,7 +95,7 @@ impl Ownership<'_> {
 pub fn check(function: &mut TypedFunction) -> Result<(), ParseError> {
     let mut state=State::default();
     for (id,ty) in function.params.iter().enumerate() {
-        if *ty==Type::String { state.visible.insert(id); state.live.insert(id); }
+        if ty.owns() { state.visible.insert(id); state.live.insert(id); }
     }
     Ownership { locals: &function.locals, loop_outer: Vec::new(), held: Vec::new() }.block(&mut function.body,&mut state)
 }
@@ -117,5 +129,19 @@ mod call_tests {
         ] { assert!(parse_and_check(source).is_err(), "{source}"); }
         assert!(parse_and_check("koroche id(s:String)=s\ngaz a=String(\"a\"); bazar(\"{a} {}\",id(clone(a)))").is_ok());
         assert!(parse_and_check("koroche recurse(n:i32,s:String)->String { esli n==0 { otebis s } otebis recurse(n-1,s+\"x\") }\nbazar(recurse(3,String(\"a\")))").is_ok());
+    }
+}
+
+#[cfg(test)]
+mod owning_result_tests {
+    use crate::llvm::typed::parse_and_check;
+    #[test]
+    fn owning_results_cannot_alias_payloads_or_be_matched_twice() {
+        for source in [
+          "gaz s=String(\"a\"); gaz r:Result<String,bool> = zaebis(s); bazar(s)",
+          "gaz r:Result<String,bool> = zaebis(String(\"a\")); razberi r {zaebis(x){} ne_vyvez(e){}} razberi r {zaebis(x){} ne_vyvez(e){}}",
+          "gaz r:Result<String,bool> = zaebis(String(\"a\")); gaz q=r; pofig r",
+          "gaz r:Result<String,bool> = zaebis(String(\"a\")); razberi r {zaebis(x){gaz y=x; bazar(x)} ne_vyvez(e){}}",
+        ] {let error=parse_and_check(source).unwrap_err();assert!(error.message.contains("moved String or owning Result"),"{source}: {}",error.message);}
     }
 }

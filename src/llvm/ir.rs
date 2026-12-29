@@ -28,7 +28,7 @@ impl Value {
     fn unit() -> Self { Self { ty: Type::Unit, operand: String::new(), temporary: false } }
 }
 struct FunctionEmitter<'a> {
-    module: &'a mut Module, output: String, next_value: usize, next_label: usize, block: String, terminated: bool, loops: Vec<(String, String, usize)>, scopes: Vec<Vec<usize>>,
+    module: &'a mut Module, output: String, next_value: usize, next_label: usize, block: String, terminated: bool, loops: Vec<(String, String, usize)>, scopes: Vec<Vec<(usize,Type)>>,
 }
 impl<'a> FunctionEmitter<'a> {
     fn new(module: &'a mut Module) -> Self { Self { module, output: String::new(), next_value: 0, next_label: 0, block: "entry".into(), terminated: false, loops: Vec::new(), scopes: vec![Vec::new()] } }
@@ -43,13 +43,31 @@ impl<'a> FunctionEmitter<'a> {
     }
     fn load(&mut self, id: usize, ty: Type) -> Value { self.value(ty, format!("load {}, ptr %local{id}", ir_type(ty))) }
     fn store(&mut self, id: usize, value: &Value) { self.inst(format!("store {} {}, ptr %local{id}", ir_type(value.ty), value.operand)); }
-    fn release(&mut self, value: &Value) { if value.temporary { self.inst(format!("call void @free(ptr {})", value.operand)); } }
+    fn clear(&mut self,id:usize,ty:Type) { self.inst(format!("store {} {}, ptr %local{id}",ir_type(ty),if ty==Type::String {"null"} else {"zeroinitializer"})); }
+    fn drop_owned(&mut self,value:&Value) {
+        let ptr=match value.ty {
+            Type::String=>value.clone(),
+            Type::Result(ok,error) if value.ty.owns()=> {
+                let ptr=self.value(Type::String,format!("extractvalue {} {}, 2",ir_type(value.ty),value.operand));
+                match (ok.ty().owns(),error.ty().owns()) {
+                    (true,true)=>ptr,
+                    (a,b)=>{let tag=self.result_tag(value);self.value(Type::String,format!("select i1 {}, ptr {}, ptr {}",tag.operand,if a {ptr.operand.as_str()}else{"null"},if b {ptr.operand.as_str()}else{"null"}))},
+                }
+            }
+            _=>return,
+        };
+        self.inst(format!("call void @free(ptr {})",ptr.operand));
+    }
+    fn release(&mut self, value: &Value) { if value.temporary { self.drop_owned(value); } }
     fn cleanup(&mut self, depth: usize) {
         let ids: Vec<_> = self.scopes[depth..].iter().rev().flat_map(|scope| scope.iter().rev().copied()).collect();
-        for id in ids { let ptr = self.load(id, Type::String); self.inst(format!("call void @free(ptr {})", ptr.operand)); self.inst(format!("store ptr null, ptr %local{id}")); }
+        for (id,ty) in ids {let value=self.load(id,ty);self.drop_owned(&value);self.clear(id,ty);}
     }
     fn block(&mut self, statements: &[TypedStmt]) {
-        self.scopes.push(Vec::new());
+        self.block_with_owner(statements,None);
+    }
+    fn block_with_owner(&mut self,statements:&[TypedStmt],owner:Option<(usize,Type)>) {
+        self.scopes.push(owner.filter(|(_,ty)|ty.owns()).into_iter().collect());
         for stmt in statements { self.stmt(stmt); }
         if !self.terminated { self.cleanup(self.scopes.len()-1); }
         self.scopes.pop();
@@ -64,17 +82,17 @@ impl<'a> FunctionEmitter<'a> {
         let kind=if success { "true" } else { "false" };
         let tagged=self.value(ty,format!("insertvalue {} zeroinitializer, i1 {kind}, 0",ir_type(ty)));
         let (index,packed)=match payload.ty {
-            Type::Str => (2,payload),
+            Type::Str | Type::String => (2,payload),
             Type::I64 => (1,payload),
             Type::I32|Type::Bool => (1,self.value(Type::I64,format!("zext {} {} to i64",ir_type(payload.ty),payload.operand))),
             Type::F64 => (1,self.value(Type::I64,format!("bitcast double {} to i64",payload.operand))),
             _=>unreachable!("checked Result payload"),
         };
-        self.value(ty,format!("insertvalue {} {}, {} {}, {index}",ir_type(ty),tagged.operand,ir_type(packed.ty),packed.operand))
+        let mut result=self.value(ty,format!("insertvalue {} {}, {} {}, {index}",ir_type(ty),tagged.operand,ir_type(packed.ty),packed.operand)); result.temporary=ty.owns();result
     }
     fn result_tag(&mut self,value:&Value)->Value { self.value(Type::Bool,format!("extractvalue {} {}, 0",ir_type(value.ty),value.operand)) }
     fn result_payload(&mut self,value:&Value,ty:Type)->Value {
-        if ty==Type::Str { return self.value(ty,format!("extractvalue {} {}, 2",ir_type(value.ty),value.operand)); }
+        if matches!(ty,Type::Str|Type::String) { let mut payload=self.value(ty,format!("extractvalue {} {}, 2",ir_type(value.ty),value.operand));payload.temporary=ty.owns();return payload; }
         let bits=self.value(Type::I64,format!("extractvalue {} {}, 1",ir_type(value.ty),value.operand));
         match ty { Type::I64=>bits,Type::I32|Type::Bool=>self.value(ty,format!("trunc i64 {} to {}",bits.operand,ir_type(ty))),Type::F64=>self.value(ty,format!("bitcast i64 {} to double",bits.operand)),_=>unreachable!("checked Result payload") }
     }
@@ -138,7 +156,7 @@ impl<'a> FunctionEmitter<'a> {
             TypedKind::Text(s) => literal(self.module.text(s)), TypedKind::Var(id) => self.load(*id, ty),
             TypedKind::MoveVar(id) => {
                 let mut value=self.load(*id, ty);
-                self.inst(format!("store ptr null, ptr %local{id}")); value.temporary=true; value
+                self.clear(*id,ty); value.temporary=true; value
             }
             TypedKind::Unary(op, inner) => {
                 let value = self.expr(inner);
@@ -187,7 +205,7 @@ impl<'a> FunctionEmitter<'a> {
             TypedKind::Call(name, args) => {
                 let args: Vec<_> = args.iter().map(|expr| self.expr(expr)).collect();
                 // String arguments are consumed by the callee; returned strings become owned temporaries.
-                let mut value=self.call(ty, name, &args); value.temporary=ty==Type::String; value
+                let mut value=self.call(ty, name, &args); value.temporary=ty.owns(); value
             }
             TypedKind::Bazar(value) => { let value = value.as_ref().map(|expr| self.expr(expr)); self.print(value) }
             TypedKind::BazarFormat { format, args } => { let values = args.iter().map(|expr| self.expr(expr)).collect(); self.print_format(format, values) }
@@ -195,10 +213,10 @@ impl<'a> FunctionEmitter<'a> {
     }
     fn stmt(&mut self, stmt: &TypedStmt) {
         match stmt {
-            TypedStmt::Let(id, expression) => { let v = self.expr(expression); self.store(*id, &v); if v.ty == Type::String { self.scopes.last_mut().unwrap().push(*id); } }
+            TypedStmt::Let(id, expression) => { let v = self.expr(expression); self.store(*id, &v); if v.ty.owns() { self.scopes.last_mut().unwrap().push((*id,v.ty)); } }
             TypedStmt::Assign(id, expression) => {
                 let v = self.expr(expression);
-                if v.ty==Type::String { let previous=self.load(*id, Type::String); self.inst(format!("call void @free(ptr {})", previous.operand)); }
+                if v.ty.owns() { let previous=self.load(*id,v.ty);self.drop_owned(&previous); }
                 self.store(*id, &v);
             }
             TypedStmt::Expr(expression) => { let v = self.expr(expression); self.release(&v); }
@@ -247,9 +265,9 @@ impl<'a> FunctionEmitter<'a> {
                 let Type::Result(ok,error)=value.ty else { unreachable!("checked Result") };
                 let a=self.fresh_label(); let b=self.fresh_label(); let join=self.fresh_label();
                 self.term(format!("br i1 {}, label %{a}, label %{b}",tag.operand));
-                self.label(&a); let payload=self.result_payload(&value,ok.ty()); self.store(*ok_id,&payload); self.block(ok_body);
+                self.label(&a); let payload=self.result_payload(&value,ok.ty()); self.store(*ok_id,&payload); self.block_with_owner(ok_body,Some((*ok_id,payload.ty)));
                 if !self.terminated {self.term(format!("br label %{join}"));}
-                self.label(&b); let payload=self.result_payload(&value,error.ty()); self.store(*err_id,&payload); self.block(err_body);
+                self.label(&b); let payload=self.result_payload(&value,error.ty()); self.store(*err_id,&payload); self.block_with_owner(err_body,Some((*err_id,payload.ty)));
                 if !self.terminated {self.term(format!("br label %{join}"));}
                 if !ends {self.label(&join);}
             }
@@ -273,7 +291,7 @@ impl<'a> FunctionEmitter<'a> {
         let params = f.params.iter().enumerate().map(|(i, ty)| format!("{} %arg{i}", ir_type(*ty))).collect::<Vec<_>>().join(", ");
         writeln!(self.output, "define {} @{}({params}) {{\nentry:", ir_type(f.result), mangled(&f.name)).unwrap();
         for (id, ty) in f.locals.iter().enumerate() { self.inst(format!("%local{id} = alloca {}", ir_type(*ty))); }
-        for (id, ty) in f.params.iter().enumerate() { self.store(id, &Value { ty: *ty, operand: format!("%arg{id}"), temporary: false }); if *ty==Type::String { self.scopes[0].push(id); } }
+        for (id, ty) in f.params.iter().enumerate() { self.store(id, &Value { ty: *ty, operand: format!("%arg{id}"), temporary: false }); if ty.owns() { self.scopes[0].push((id,*ty)); } }
         for stmt in &f.body { self.stmt(stmt); }
         if !self.terminated { debug_assert_eq!(f.result, Type::Unit); self.cleanup(0); self.term("ret void"); }
         writeln!(self.output, "}}\n").unwrap(); self.output
@@ -285,7 +303,7 @@ pub fn generate(program: &TypedProgram) -> String {
     let mut module = Module::default(); let mut functions = String::new();
     for function in &program.functions { functions.push_str(&FunctionEmitter::new(&mut module).function(function)); }
     let mut out = String::from("; Generated directly from Otebis typed AST\nsource_filename = \"otebis\"\n\ndeclare i32 @printf(ptr, ...)\ndeclare void @llvm.trap()\ndeclare void @exit(i32) noreturn\n\n");
-    if program.functions.iter().any(|f| f.locals.contains(&Type::String)) || functions.contains("@ot_copy_text(") || functions.contains("@ot_text_len(") || functions.contains("@ot_concat_text(") {
+    if program.functions.iter().any(|f| f.locals.iter().any(|ty|ty.owns())) || functions.contains("@free(") || functions.contains("@ot_copy_text(") || functions.contains("@ot_text_len(") || functions.contains("@ot_concat_text(") {
         let size = if usize::BITS == 64 { "i64" } else { "i32" };
         let wide = if usize::BITS == 64 { "  ret i64 %len" } else { "  %wide = zext i32 %len to i64\n  ret i64 %wide" };
         writeln!(out, "declare ptr @malloc({size})\ndeclare void @free(ptr)\ndeclare {size} @strlen(ptr)\ndeclare ptr @memcpy(ptr, ptr, {size})\n\ndefine internal i64 @ot_text_len(ptr %text) {{\nentry:\n  %len = call {size} @strlen(ptr %text)\n{wide}\n}}\n\ndefine internal ptr @ot_copy_text(ptr %text) {{\nentry:\n  %len = call {size} @strlen(ptr %text)\n  %overflow = icmp eq {size} %len, -1\n  br i1 %overflow, label %bad, label %alloc\nalloc:\n  %size = add {size} %len, 1\n  %mem = call ptr @malloc({size} %size)\n  %null = icmp eq ptr %mem, null\n  br i1 %null, label %bad, label %copy\ncopy:\n  call ptr @memcpy(ptr %mem, ptr %text, {size} %size)\n  ret ptr %mem\nbad:\n  call void @llvm.trap()\n  unreachable\n}}\n").unwrap();

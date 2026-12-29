@@ -6,12 +6,13 @@ use crate::parser::ParseError;
 pub enum Type { Unit, I32, I64, F64, Bool, Str, String, Result(Atom, Atom) }
 /// Non-recursive payload types of the initial concrete Result family.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Atom { I32, I64, F64, Bool, Str }
+pub enum Atom { I32, I64, F64, Bool, Str, String }
 impl Atom {
-    pub fn ty(self) -> Type { match self { Self::I32=>Type::I32, Self::I64=>Type::I64, Self::F64=>Type::F64, Self::Bool=>Type::Bool, Self::Str=>Type::Str } }
-    fn from_type(ty:Type)->Option<Self> { Some(match ty { Type::I32=>Self::I32,Type::I64=>Self::I64,Type::F64=>Self::F64,Type::Bool=>Self::Bool,Type::Str=>Self::Str,_=>return None }) }
+    pub fn ty(self) -> Type { match self { Self::I32=>Type::I32, Self::I64=>Type::I64, Self::F64=>Type::F64, Self::Bool=>Type::Bool, Self::Str=>Type::Str, Self::String=>Type::String } }
+    fn from_type(ty:Type)->Option<Self> { Some(match ty { Type::I32=>Self::I32,Type::I64=>Self::I64,Type::F64=>Self::F64,Type::Bool=>Self::Bool,Type::Str=>Self::Str,Type::String=>Self::String,_=>return None }) }
 }
 impl Type {
+    pub fn owns(self)->bool { matches!(self,Self::String|Self::Result(Atom::String,_)|Self::Result(_,Atom::String)) }
     pub fn name(self) -> String { match self { Self::Unit => "()", Self::I32 => "i32", Self::I64 => "i64", Self::F64 => "f64", Self::Bool => "bool", Self::Str => "str", Self::String => "String", Self::Result(ok,err)=>return format!("Result<{},{}>",ok.ty().name(),err.ty().name()) }.into() }
 }
 
@@ -129,7 +130,7 @@ impl<'a> Parser<'a> {
         self.take(); Ok(result)
     }
     fn payload_type(&mut self) -> Result<Atom, ParseError> {
-        let ty=match self.current().text { "i32"=>Type::I32,"i64"=>Type::I64,"f64"=>Type::F64,"bool"=>Type::Bool,"str"=>Type::Str,_=>return Err(self.error("Result payload must be i32, i64, f64, bool or str; nested Result and owned payloads are not supported yet")) };
+        let ty=match self.current().text { "i32"=>Type::I32,"i64"=>Type::I64,"f64"=>Type::F64,"bool"=>Type::Bool,"str"=>Type::Str,"String"=>Type::String,_=>return Err(self.error("Result payload must be i32, i64, f64, bool, str or String; nested Result is not supported yet")) };
         self.take(); Ok(Atom::from_type(ty).expect("allowed atom"))
     }
     fn nested<T>(&mut self, parse: impl FnOnce(&mut Self) -> Result<T, ParseError>) -> Result<T, ParseError> {
