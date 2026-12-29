@@ -92,3 +92,14 @@ fn prover_checks_without_a_binary_and_rejects_moved_values() {
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("E0382"), "{}", String::from_utf8_lossy(&output.stderr));
 }
+
+#[test]
+fn examples_execute_correctly() {
+    let dir = TestDir::new();
+    for (name, expected) in [("sum.ot", "55\n"), ("results.ot", "zaebis: 42\nne_vyvez: a positive number is required\nne_vyvez: invalid digit found in string\n"), ("loops.ot", "12\n")] {
+        let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples").join(name);
+        let result = Command::new(env!("CARGO_BIN_EXE_otebis")).current_dir(&dir.0).arg("pognali").arg(source).output().unwrap();
+        assert!(result.status.success(), "{name}: {}", String::from_utf8_lossy(&result.stderr));
+        assert_eq!(String::from_utf8_lossy(&result.stdout), expected, "{name}");
+    }
+}

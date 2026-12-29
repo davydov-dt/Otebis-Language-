@@ -1,0 +1,20 @@
+tashi std::num::ParseIntError;
+
+koroche parse_positive(input: &str) -> Result<i32, String> {
+    gaz number = input.parse::<i32>().map_err(|error: ParseIntError| error.to_string()) ti_pon;
+    esli number > 0 {
+        otebis zaebis(number);
+    } inache {
+        otebis ne_vyvez("a positive number is required".to_owned());
+    }
+}
+
+koroche main() {
+    kruti value in ["42", "-1", "abc"] {
+        razberi parse_positive(value) {
+            zaebis(n) => bazar("zaebis: {}", n),
+            ne_vyvez(error) => bazar("ne_vyvez: {}", error),
+        }
+    }
+    otebis zaebis;
+}

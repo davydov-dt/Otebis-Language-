@@ -1,0 +1,9 @@
+// Napisan na Otebis. Rabotaet zaebis.
+koroche main() {
+    gaz v_pol sum: i32 = 0;
+    kruti i in 1 itd 10 {
+        sum += i;
+    }
+    bazar(sum);
+    otebis zaebis;
+}

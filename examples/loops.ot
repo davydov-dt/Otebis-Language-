@@ -1,0 +1,13 @@
+koroche main() {
+    gaz v_pol n = 0;
+    gaz v_pol total = 0;
+    poka n < 10 {
+        n += 1;
+        esli n == 3 { dalshe; }
+        esli n == 6 { hvatit; }
+        total += n;
+    }
+    pofig Some("this result is intentionally ignored");
+    bazar(total);
+    otebis zaebis;
+}
