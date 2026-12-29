@@ -323,3 +323,25 @@ fn llvm_string_ownership_moves_reassignment_and_self_move() {
     assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
     assert_eq!(String::from_utf8_lossy(&result.stdout), "first second fourth\nloop\nloop\nfirst\n");
 }
+
+#[test]
+fn llvm_string_ownership_transfers_through_functions_and_returns() {
+    if !llvm_tools_available() { return; }
+    let dir = TestDir::new(); let source = dir.0.join("stringfunc.ot");
+    fs::write(&source, r#"koroche id(s:String)->String { otebis s }
+    koroche decorated(s:String) = "["+s+"]"
+    koroche bytes(s:String)->i64 { otebis len(s) }
+    koroche pick(a:String,b:String,first:bool)->String {
+        esli first { otebis a } inache { otebis b }
+    }
+    gaz v_pol a=String("Привет")
+    gaz b=id(a)
+    a=decorated(clone(b))
+    bazar("{a} {}",bytes(b))
+    bazar(pick(String("one"),String("two"),false))
+    pofig id(a)
+    "#).unwrap();
+    let result=Command::new(env!("CARGO_BIN_EXE_otebis")).current_dir(&dir.0).arg("pognali").arg(source).output().unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    assert_eq!(String::from_utf8_lossy(&result.stdout), "[Привет] 12\ntwo\n");
+}

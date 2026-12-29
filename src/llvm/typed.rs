@@ -277,7 +277,6 @@ pub fn check_program(program: &Program) -> Result<TypedProgram, ParseError> {
     let mut sigs = HashMap::new(); let mut names = HashSet::new(); let mut pending = Vec::new();
     for f in &program.functions {
         let params: Vec<_> = f.params.iter().map(|(_, ty)| *ty).collect();
-        if params.contains(&Type::String) || f.result == Type::String { return Err(err(f.offset, "String parameters and returns are not supported yet")); }
         if params.contains(&Type::Unit) { return Err(err(f.offset, "unit is not a valid parameter type")); }
         if !names.insert(f.name.clone()) { return Err(err(f.offset, format!("duplicate function `{}`", f.name))); }
         if f.infer_result { pending.push(f); }
@@ -292,7 +291,6 @@ pub fn check_program(program: &Program) -> Result<TypedProgram, ParseError> {
             if unresolved_calls(expr, &names, &sigs) { next.push(f); continue; }
             let mut checker = function_checker(f, &sigs, Type::Unit)?;
             let result = checker.expression(expr, None)?.ty;
-            if result == Type::String { return Err(err(f.offset, "String returns are not supported yet")); }
             sigs.insert(f.name.clone(), Signature { params: f.params.iter().map(|(_, ty)| *ty).collect(), result });
         }
         if next.len() == count { return Err(err(next[0].offset, "recursive or mutually dependent functions need explicit `-> Type` return annotations")); }
@@ -384,8 +382,8 @@ mod string_tests {
         for (src,msg) in [
             ("gaz a=String(\"a\"); gaz b=a; bazar(a)", "moved String"),
             ("gaz a=String(\"a\"); a=String(\"b\")", "immutable"),
-            ("koroche f(s:String){}\nkoroche main(){}", "parameters and returns"),
-            ("koroche f()=String(\"a\")\nkoroche main(){}", "String returns"),
+            ("koroche f(s:String){}\ngaz a=String(\"a\"); f(a); bazar(a)", "moved String"),
+            ("koroche f()->String { otebis 1 }\nkoroche main(){}", "expected String"),
             ("gaz a=String(42)", "expected str"),
         ] { assert!(parse_and_check(src).unwrap_err().message.contains(msg), "{src}"); }
     }

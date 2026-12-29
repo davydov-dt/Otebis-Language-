@@ -6,7 +6,7 @@ use std::collections::HashSet;
 
 #[derive(Clone, Default)]
 struct State { visible: HashSet<usize>, live: HashSet<usize> }
-struct Ownership<'a> { locals: &'a [Type], loop_outer: Vec<HashSet<usize>> }
+struct Ownership<'a> { locals: &'a [Type], loop_outer: Vec<HashSet<usize>>, held: Vec<usize> }
 impl Ownership<'_> {
     fn error(expr: &TypedExpr, message: &str) -> ParseError { ParseError { offset: expr.offset, message: message.into() } }
     fn expression(&mut self, expr: &mut TypedExpr, consume: bool, state: &mut State) -> Result<(), ParseError> {
@@ -15,13 +15,28 @@ impl Ownership<'_> {
                 let id = *id;
                 if !state.live.contains(&id) { return Err(Self::error(expr, "use of moved String; clone before moving it or reinitialize a mutable variable")); }
                 if consume {
+                    if self.held.contains(&id) { return Err(Self::error(expr, "cannot move a String while an earlier operand of this expression reads it; clone or split the expression")); }
                     if self.loop_outer.iter().any(|outer| outer.contains(&id)) { return Err(Self::error(expr, "moving an outer String inside a loop is not supported; use clone instead")); }
                     state.live.remove(&id); expr.kind = TypedKind::MoveVar(id);
                 }
             }
             TypedKind::MakeString(value) | TypedKind::CloneString(value) | TypedKind::Length(value) | TypedKind::Unary(_,value) => self.expression(value,false,state)?,
-            TypedKind::Binary(_,left,right) | TypedKind::Concat(left,right) => { self.expression(left,false,state)?; self.expression(right,false,state)?; }
-            TypedKind::Call(_,args) | TypedKind::BazarFormat { args,.. } => { for arg in args { self.expression(arg,false,state)?; } }
+            TypedKind::Binary(_,left,right) => { self.expression(left,false,state)?; self.expression(right,false,state)?; }
+            TypedKind::Concat(left,right) => {
+                self.expression(left,false,state)?;
+                let mark=self.held.len();
+                if left.ty==Type::String { if let TypedKind::Var(id)=left.kind { self.held.push(id); } }
+                self.expression(right,false,state)?; self.held.truncate(mark);
+            }
+            TypedKind::Call(_,args) => { for arg in args { self.expression(arg,arg.ty==Type::String,state)?; } }
+            TypedKind::BazarFormat { args,.. } => {
+                let mark=self.held.len();
+                for arg in args {
+                    self.expression(arg,false,state)?;
+                    if arg.ty==Type::String { if let TypedKind::Var(id)=arg.kind { self.held.push(id); } }
+                }
+                self.held.truncate(mark);
+            }
             TypedKind::Bazar(value) => { if let Some(value) = value { self.expression(value,false,state)?; } }
             _ => {}
         }
@@ -44,8 +59,8 @@ impl Ownership<'_> {
                     state.live = a.live.intersection(&b.live).copied().collect();
                 }
                 TypedStmt::While { condition, body } => {
-                    self.expression(condition,false,state)?;
-                    self.loop_outer.push(state.visible.clone()); let mut inner=state.clone();
+                    self.loop_outer.push(state.visible.clone());
+                    self.expression(condition,false,state)?; let mut inner=state.clone();
                     self.block(body,&mut inner)?; self.loop_outer.pop();
                 }
                 TypedStmt::For { start,end,body,.. } => {
@@ -66,7 +81,7 @@ pub fn check(function: &mut TypedFunction) -> Result<(), ParseError> {
     for (id,ty) in function.params.iter().enumerate() {
         if *ty==Type::String { state.visible.insert(id); state.live.insert(id); }
     }
-    Ownership { locals: &function.locals, loop_outer: Vec::new() }.block(&mut function.body,&mut state)
+    Ownership { locals: &function.locals, loop_outer: Vec::new(), held: Vec::new() }.block(&mut function.body,&mut state)
 }
 
 #[cfg(test)]
@@ -82,5 +97,20 @@ mod tests {
         ] { assert!(parse_and_check(source).unwrap_err().message.contains("moved String"), "{source}"); }
         assert!(parse_and_check("gaz a=String(\"a\"); poka true { gaz b=a; hvatit }").unwrap_err().message.contains("outer String"));
         assert!(parse_and_check("gaz v_pol a=String(\"a\"); esli true { gaz b=a } a=String(\"new\"); bazar(a)").is_ok());
+    }
+}
+
+#[cfg(test)]
+mod call_tests {
+    use crate::llvm::typed::parse_and_check;
+    #[test]
+    fn prevents_move_when_an_earlier_operand_still_reads_string() {
+        for source in [
+            "koroche id(s:String)=s\ngaz a=String(\"a\"); bazar(\"{a} {}\",id(a))",
+            "koroche id(s:String)=s\ngaz a=String(\"a\"); bazar(a+id(a))",
+            "koroche both(a:String,b:String)=a+b\ngaz a=String(\"a\"); bazar(both(a,a))",
+            "koroche test(s:String)=len(s)>0\ngaz a=String(\"a\"); poka test(a) { hvatit }",
+        ] { assert!(parse_and_check(source).is_err(), "{source}"); }
+        assert!(parse_and_check("koroche id(s:String)=s\ngaz a=String(\"a\"); bazar(\"{a} {}\",id(clone(a)))").is_ok());
     }
 }

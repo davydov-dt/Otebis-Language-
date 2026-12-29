@@ -155,7 +155,11 @@ impl<'a> FunctionEmitter<'a> {
                 let value = self.value(Type::I64, format!("call i64 @ot_text_len(ptr {})", source.operand));
                 self.release(&source); value
             }
-            TypedKind::Call(name, args) => { let args: Vec<_> = args.iter().map(|expr| self.expr(expr)).collect(); self.call(ty, name, &args) }
+            TypedKind::Call(name, args) => {
+                let args: Vec<_> = args.iter().map(|expr| self.expr(expr)).collect();
+                // String arguments are consumed by the callee; returned strings become owned temporaries.
+                let mut value=self.call(ty, name, &args); value.temporary=ty==Type::String; value
+            }
             TypedKind::Bazar(value) => { let value = value.as_ref().map(|expr| self.expr(expr)); self.print(value) }
             TypedKind::BazarFormat { format, args } => { let values = args.iter().map(|expr| self.expr(expr)).collect(); self.print_format(format, values) }
         }
@@ -229,7 +233,7 @@ impl<'a> FunctionEmitter<'a> {
         let params = f.params.iter().enumerate().map(|(i, ty)| format!("{} %arg{i}", ir_type(*ty))).collect::<Vec<_>>().join(", ");
         writeln!(self.output, "define {} @{}({params}) {{\nentry:", ir_type(f.result), mangled(&f.name)).unwrap();
         for (id, ty) in f.locals.iter().enumerate() { self.inst(format!("%local{id} = alloca {}", ir_type(*ty))); }
-        for (id, ty) in f.params.iter().enumerate() { self.store(id, &Value { ty: *ty, operand: format!("%arg{id}"), temporary: false }); }
+        for (id, ty) in f.params.iter().enumerate() { self.store(id, &Value { ty: *ty, operand: format!("%arg{id}"), temporary: false }); if *ty==Type::String { self.scopes[0].push(id); } }
         for stmt in &f.body { self.stmt(stmt); }
         if !self.terminated { debug_assert_eq!(f.result, Type::Unit); self.cleanup(0); self.term("ret void"); }
         writeln!(self.output, "}}\n").unwrap(); self.output
