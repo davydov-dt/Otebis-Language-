@@ -9,6 +9,8 @@ fn keyword(word: &str) -> Option<&'static str> {
         "koroche" => "fn",
         "otebis" => "return",
         "tashi" => "use",
+        "esli" => "if",
+        "inache" => "else",
         _ => return None,
     })
 }
@@ -38,6 +40,12 @@ mod tests {
     fn lowers_core_declarations() {
         assert_eq!(lower("koroche add(a:i32,b:i32)->i32 { gaz v_pol x = a; x += b; otebis x; }").unwrap(),
                    "fn add(a:i32,b:i32)->i32 { let mut x = a; x += b; return x; }");
+    }
+
+    #[test]
+    fn lowers_conditionals() {
+        assert_eq!(lower("esli x > 0 { otebis 1; } inache { otebis 0; }").unwrap(),
+                   "if x > 0 { return 1; } else { return 0; }");
     }
 
     #[test]
