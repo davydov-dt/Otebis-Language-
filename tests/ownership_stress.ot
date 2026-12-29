@@ -1,0 +1,24 @@
+koroche pick(a:String,b:String,first:bool)->String {
+    esli first { otebis a } inache { otebis b }
+}
+koroche recurse(n:i32,s:String)->String {
+    esli n==0 { otebis s }
+    otebis recurse(n-1,s+"x")
+}
+koroche test(n:i32)->i64 {
+    gaz v_pol outer=String("start")
+    kruti i in 1 itd n {
+        gaz local=clone(outer)+String("_")
+        gaz moved=local
+        esli i==3 { dalshe }
+        esli i==n { hvatit }
+        gaz update=pick(moved,String("replacement"),i%2==0)
+        outer=update
+        outer=clone(outer)
+        pofig String("discarded")
+        pofig len(clone(outer))
+    }
+    gaz result=recurse(20,clone(outer))
+    otebis len(result)
+}
+bazar(test(10000))
