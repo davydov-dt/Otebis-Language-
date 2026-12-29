@@ -19,15 +19,20 @@ fn source_to_llvm(path: &Path) -> Result<String, String> {
 }
 
 fn help() {
-    println!("otebis {}\n\nUsage: otebis <command>\n\n  soberi <file.ot> [-o PATH] [--debug]   Build a native executable\n  pognali <file.ot> [-- args...]   Build and run a native executable\n  prover <file.ot>  Type-check without linking or running\n  emit-llvm <file.ot>   Print directly generated LLVM IR\n  emit <file.ot>   Print the generated Rust compatibility source\n  --version        Display compiler version\n  --help           Show this help", otebis::VERSION);
+    println!("otebis {}\n\nUsage: otebis <command>\n\n  soberi <file.ot> [-o PATH] [--backend rust|llvm] [--debug]   Build a native executable\n  pognali <file.ot> [-- args...]   Build and run a native executable\n  prover <file.ot>  Type-check without linking or running\n  emit-llvm <file.ot>   Print directly generated LLVM IR\n  emit <file.ot>   Print the generated Rust compatibility source\n  --version        Display compiler version\n  --help           Show this help", otebis::VERSION);
 }
 
-fn build_args(args: &[OsString]) -> Result<(PathBuf, PathBuf, bool), String> {
-    let input = args.first().ok_or_else(|| "Usage: otebis soberi <file.ot> [-o PATH] [--debug]".to_owned())?;
-    let input = PathBuf::from(input);
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Backend { Rust, Llvm }
+fn backend_name(value: &OsString) -> Result<Backend, String> {
+    match value.to_str() { Some("rust") => Ok(Backend::Rust), Some("llvm") => Ok(Backend::Llvm), _ => Err("ne_vyvez: backend must be rust or llvm".into()) }
+}
+fn build_args(args: &[OsString]) -> Result<(PathBuf, PathBuf, bool, Backend), String> {
+    let mut input = None;
     let mut output = None;
     let mut debug = false;
-    let mut at = 1;
+    let mut backend = None;
+    let mut at = 0;
     while at < args.len() {
         match args[at].to_str() {
             Some("-o" | "--output") if output.is_none() => {
@@ -35,12 +40,24 @@ fn build_args(args: &[OsString]) -> Result<(PathBuf, PathBuf, bool), String> {
                 output = Some(PathBuf::from(args.get(at).ok_or_else(|| "ne_vyvez: missing output path".to_owned())?));
             }
             Some("--debug") => debug = true,
+            Some("--backend") if backend.is_none() => {
+                at += 1; backend = Some(backend_name(args.get(at).ok_or_else(|| "ne_vyvez: missing backend name".to_owned())?)?);
+            }
+            _ if input.is_none() && !args[at].to_string_lossy().starts_with('-') => input = Some(PathBuf::from(&args[at])),
             _ => return Err(format!("ne_vyvez: unexpected build argument `{}`", args[at].to_string_lossy())),
         }
         at += 1;
     }
+    let input = input.ok_or_else(|| "Usage: otebis soberi <file.ot> [-o PATH] [--backend rust|llvm] [--debug]".to_owned())?;
     let output = match output { Some(path) => path, None => otebis::backend::default_output(&input)? };
-    Ok((input, output, debug))
+    Ok((input, output, debug, backend.unwrap_or(Backend::Rust)))
+}
+
+fn compile(input: &Path, output: &Path, debug: bool, backend: Backend) -> Result<(), String> {
+    match backend {
+        Backend::Rust => otebis::backend::compile(input, &source_to_rust(input)?, output, debug),
+        Backend::Llvm => otebis::llvm::toolchain::compile(input, &source_to_llvm(input)?, output, debug),
+    }
 }
 
 fn dispatch(args: Vec<OsString>) -> Result<ExitCode, String> {
@@ -52,16 +69,14 @@ fn dispatch(args: Vec<OsString>) -> Result<ExitCode, String> {
         "--version" | "-V" => println!("otebis {}", otebis::VERSION),
         "--help" | "-h" | "help" => help(),
         "soberi" | "build" => {
-            let (input, output, debug) = build_args(&args[1..])?;
-            let rust = source_to_rust(&input)?;
-            otebis::backend::compile(&input, &rust, &output, debug)?;
+            let (input, output, debug, backend) = build_args(&args[1..])?;
+            compile(&input, &output, debug, backend)?;
             println!("zaebis: {}", output.display());
         }
         "pognali" | "run" => {
             let separator = args.iter().position(|a| a == "--").unwrap_or(args.len());
-            let (input, output, debug) = build_args(&args[1..separator])?;
-            let rust = source_to_rust(&input)?;
-            otebis::backend::compile(&input, &rust, &output, debug)?;
+            let (input, output, debug, backend) = build_args(&args[1..separator])?;
+            compile(&input, &output, debug, backend)?;
             let program = fs::canonicalize(&output).map_err(|e| format!("ne_vyvez: cannot resolve {}: {e}", output.display()))?;
             let mut child = Command::new(program);
             if separator < args.len() { child.args(&args[separator + 1..]); }

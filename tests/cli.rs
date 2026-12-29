@@ -117,3 +117,30 @@ fn emit_llvm_is_independent_of_rustc() {
     assert!(ir.contains("add i32"));
     assert!(ir.starts_with("; Generated directly from Otebis typed AST"));
 }
+
+fn llvm_tools_available() -> bool {
+    let mut tools = vec![("OTEBIS_LLVM_OPT", "opt"), ("OTEBIS_LLVM_LLC", "llc"), ("OTEBIS_CC", "cc")];
+    if std::env::var_os("OTEBIS_CLANG").is_some() { tools = vec![("OTEBIS_CLANG", "clang")]; }
+    let available = tools.iter().all(|(var, default)| Command::new(std::env::var_os(var).unwrap_or_else(|| (*default).into())).arg("--version").output().is_ok_and(|o| o.status.success()));
+    assert!(available || std::env::var_os("OTEBIS_TEST_LLVM").is_none(), "LLVM test toolchain is required but missing");
+    available
+}
+
+#[test]
+fn llvm_backend_builds_and_runs_without_rustc() {
+    if !llvm_tools_available() { eprintln!("skipped LLVM executable test: LLVM/linker not installed"); return; }
+    let dir = TestDir::new();
+    let source = dir.0.join("native.ot");
+    let program = r#"koroche add(a:i64,b:i64)->i64 { otebis a+b; }
+    koroche main() {
+        gaz x:i64 = add(20,22); bazar(x);
+        bazar(1.0f64 / 2.0); bazar(false && (1/0 == 0));
+        bazar("Привет LLVM"); otebis zaebis;
+    }"#;
+    fs::write(&source, program).unwrap();
+    let binary = dir.0.join(format!("native{}", std::env::consts::EXE_SUFFIX));
+    let build = Command::new(env!("CARGO_BIN_EXE_otebis")).env("OTEBIS_RUSTC", "__invalid_rustc_path__").args(["soberi", "--backend", "llvm"]).arg(&source).arg("-o").arg(&binary).output().unwrap();
+    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+    let out = Command::new(binary).output().unwrap();
+    assert!(out.status.success()); assert_eq!(String::from_utf8_lossy(&out.stdout), "42\n0.5\nfalse\nПривет LLVM\n");
+}
