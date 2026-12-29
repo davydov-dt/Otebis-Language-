@@ -181,3 +181,12 @@ fn llvm_optional_semicolons_keep_multiline_expressions() {
     let result = Command::new(env!("CARGO_BIN_EXE_otebis")).current_dir(&dir.0).args(["pognali", "--backend", "llvm"]).arg(source).output().unwrap();
     assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr)); assert_eq!(String::from_utf8_lossy(&result.stdout), "6\n");
 }
+
+#[test]
+fn llvm_compiles_a_short_script_without_explicit_main() {
+    if !llvm_tools_available() { return; }
+    let dir = TestDir::new(); let source = dir.0.join("script.ot");
+    fs::write(&source, "gaz v_pol summa=0\nkruti i in 1 itd 10 {\n summa += i\n}\nbazar(summa)\n").unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_otebis")).current_dir(&dir.0).args(["pognali", "--backend", "llvm"]).arg(source).output().unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr)); assert_eq!(String::from_utf8_lossy(&result.stdout), "55\n");
+}

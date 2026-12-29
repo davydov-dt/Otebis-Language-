@@ -228,7 +228,18 @@ impl<'a> Parser<'a> {
 pub fn parse_program(source: &str) -> Result<Program, ParseError> {
     let mut p = Parser { source, tokens: tokenize(source)?, at: 0, depth: 0 };
     let mut functions = Vec::new();
-    while p.current().tag != Tag::End { functions.push(p.function()?); }
+    let mut script = Vec::new();
+    while p.current().tag != Tag::End {
+        if p.current().text == "koroche" { functions.push(p.function()?); }
+        else { script.push(p.stmt()?); }
+    }
+    if !script.is_empty() || functions.is_empty() {
+        let offset = script.first().map_or(0, |stmt| stmt.offset);
+        if functions.iter().any(|f| f.name == "main") {
+            return Err(ParseError { offset, message: "top-level script statements cannot be mixed with an explicit main function".into() });
+        }
+        functions.push(Function { offset, name: "main".into(), params: Vec::new(), result: Type::Unit, body: script });
+    }
     Ok(Program { functions })
 }
 
@@ -257,6 +268,13 @@ mod tests {
         assert_eq!(p.functions[0].body.len(), 4);
         assert!(parse_program("koroche main(){ gaz x=1 bazar(x) }").is_err());
         assert!(parse_program("koroche main(){ bazar(1) }").is_ok());
+    }
+    #[test]
+    fn top_level_script_gets_an_implicit_main() {
+        let p = parse_program("koroche twice(n:i32)->i32 { otebis n*2 }\n gaz x=twice(21)\n bazar(x)").unwrap();
+        assert_eq!(p.functions.len(), 2); assert_eq!(p.functions[1].name, "main");
+        assert_eq!(p.functions[1].body.len(), 2);
+        assert!(parse_program("bazar(1)\nkoroche main(){}" ).unwrap_err().message.contains("explicit main"));
     }
     #[test]
     fn diagnoses_unsupported_syntax() {
