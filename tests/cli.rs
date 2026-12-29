@@ -199,3 +199,12 @@ fn llvm_bazar_named_interpolation_and_format_injection_are_safe() {
     let result = Command::new(env!("CARGO_BIN_EXE_otebis")).current_dir(&dir.0).args(["pognali", "--backend", "llvm"]).arg(source).output().unwrap();
     assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr)); assert_eq!(String::from_utf8_lossy(&result.stdout), "Сумма: 55; true; 2.5 — 100% и {скобки}, %n\n");
 }
+
+#[test]
+fn llvm_expression_functions_infer_local_returns() {
+    if !llvm_tools_available() { return; }
+    let dir = TestDir::new(); let source = dir.0.join("exprfun.ot");
+    fs::write(&source, "koroche square(n:i32) = n*n\n gaz x = square(7)\n bazar(\"Ответ: {x}\")\n").unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_otebis")).current_dir(&dir.0).args(["pognali", "--backend", "llvm"]).arg(source).output().unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr)); assert_eq!(String::from_utf8_lossy(&result.stdout), "Ответ: 49\n");
+}

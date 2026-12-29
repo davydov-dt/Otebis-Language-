@@ -31,7 +31,7 @@ pub enum StmtKind {
     For { name: String, start: Expr, end: Expr, inclusive: bool, body: Vec<Stmt> },
 }
 #[derive(Debug, Clone, PartialEq)]
-pub struct Function { pub offset: usize, pub name: String, pub params: Vec<(String, Type)>, pub result: Type, pub body: Vec<Stmt> }
+pub struct Function { pub offset: usize, pub name: String, pub params: Vec<(String, Type)>, pub result: Type, pub infer_result: bool, pub body: Vec<Stmt> }
 #[derive(Debug, Clone, PartialEq)]
 pub struct Program { pub functions: Vec<Function> }
 
@@ -134,9 +134,13 @@ impl<'a> Parser<'a> {
             if self.eat(")") { break; }
             self.expect(",")?;
         }
-        let result = if self.eat("->") { self.ty()? } else { Type::Unit };
-        let body = self.block()?;
-        Ok(Function { offset, name, params, result, body })
+        let result = if self.eat("->") { Some(self.ty()?) } else { None };
+        let expression_body = self.eat("=");
+        let body = if expression_body {
+            let expression = self.expr(1)?; self.terminator()?;
+            vec![Stmt { offset: expression.offset, kind: StmtKind::Return(Some(expression)) }]
+        } else { self.block()? };
+        Ok(Function { offset, name, params, result: result.unwrap_or(Type::Unit), infer_result: expression_body && result.is_none(), body })
     }
     fn block(&mut self) -> Result<Vec<Stmt>, ParseError> {
         self.expect("{")?;
@@ -238,7 +242,7 @@ pub fn parse_program(source: &str) -> Result<Program, ParseError> {
         if functions.iter().any(|f| f.name == "main") {
             return Err(ParseError { offset, message: "top-level script statements cannot be mixed with an explicit main function".into() });
         }
-        functions.push(Function { offset, name: "main".into(), params: Vec::new(), result: Type::Unit, body: script });
+        functions.push(Function { offset, name: "main".into(), params: Vec::new(), result: Type::Unit, infer_result: false, body: script });
     }
     Ok(Program { functions })
 }
@@ -275,6 +279,12 @@ mod tests {
         assert_eq!(p.functions.len(), 2); assert_eq!(p.functions[1].name, "main");
         assert_eq!(p.functions[1].body.len(), 2);
         assert!(parse_program("bazar(1)\nkoroche main(){}" ).unwrap_err().message.contains("explicit main"));
+    }
+    #[test]
+    fn expression_functions_can_omit_block_and_local_return_annotation() {
+        let p = parse_program("koroche square(x:i32) = x*x\n bazar(square(4))").unwrap();
+        assert!(p.functions[0].infer_result);
+        assert!(matches!(p.functions[0].body[0].kind, StmtKind::Return(Some(_))));
     }
     #[test]
     fn diagnoses_unsupported_syntax() {

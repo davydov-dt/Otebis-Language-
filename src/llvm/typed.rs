@@ -1,7 +1,7 @@
 //! Semantic checking and typed intermediate tree, independent of rustc.
 use super::syntax::{self, *};
 use crate::parser::ParseError;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone)]
 pub struct TypedProgram { pub functions: Vec<TypedFunction> }
@@ -229,25 +229,56 @@ impl<'a> Checker<'a> {
     }
 }
 
+fn unresolved_calls(expr: &Expr, names: &HashSet<String>, sigs: &HashMap<String,Signature>) -> bool {
+    match &expr.kind {
+        ExprKind::Unary(_, inner) => unresolved_calls(inner, names, sigs),
+        ExprKind::Binary(_, left, right) => unresolved_calls(left, names, sigs) || unresolved_calls(right, names, sigs),
+        ExprKind::Call(name, args) => (names.contains(name) && !sigs.contains_key(name)) || args.iter().any(|arg| unresolved_calls(arg, names, sigs)),
+        _ => false,
+    }
+}
+
+fn function_checker<'a>(f: &Function, sigs: &'a HashMap<String, Signature>, result: Type) -> Result<Checker<'a>, ParseError> {
+    let mut checker = Checker { sigs, vars: vec![HashMap::new()], locals: Vec::new(), result, loop_depth: 0 };
+    for (name, ty) in &f.params {
+        if checker.vars[0].contains_key(name) { return Err(err(f.offset, format!("duplicate parameter `{name}`"))); }
+        checker.add_var(name.clone(), *ty, false);
+    }
+    Ok(checker)
+}
+
 pub fn check_program(program: &Program) -> Result<TypedProgram, ParseError> {
-    let mut sigs = HashMap::new();
+    let mut sigs = HashMap::new(); let mut names = HashSet::new(); let mut pending = Vec::new();
     for f in &program.functions {
         let params: Vec<_> = f.params.iter().map(|(_, ty)| *ty).collect();
         if params.contains(&Type::Unit) { return Err(err(f.offset, "unit is not a valid parameter type")); }
-        if sigs.insert(f.name.clone(), Signature { params, result: f.result }).is_some() { return Err(err(f.offset, format!("duplicate function `{}`", f.name))); }
+        if !names.insert(f.name.clone()) { return Err(err(f.offset, format!("duplicate function `{}`", f.name))); }
+        if f.infer_result { pending.push(f); }
+        else { sigs.insert(f.name.clone(), Signature { params, result: f.result }); }
+    }
+    // Expression-bodied local functions may have an inferred return. Resolve
+    // declarations in dependency order; cycles need explicit return annotations.
+    while !pending.is_empty() {
+        let mut next = Vec::new(); let count = pending.len();
+        for f in pending {
+            let StmtKind::Return(Some(expr)) = &f.body[0].kind else { unreachable!("inferred expression body") };
+            if unresolved_calls(expr, &names, &sigs) { next.push(f); continue; }
+            let mut checker = function_checker(f, &sigs, Type::Unit)?;
+            let result = checker.expression(expr, None)?.ty;
+            sigs.insert(f.name.clone(), Signature { params: f.params.iter().map(|(_, ty)| *ty).collect(), result });
+        }
+        if next.len() == count { return Err(err(next[0].offset, "recursive or mutually dependent functions need explicit `-> Type` return annotations")); }
+        pending = next;
     }
     let main = sigs.get("main").ok_or_else(|| err(0, "native program needs `koroche main()`"))?;
     if !main.params.is_empty() || !matches!(main.result, Type::Unit | Type::I32) { return Err(err(0, "main must have no arguments and return () or i32")); }
     let mut functions = Vec::new();
     for f in &program.functions {
-        let mut checker = Checker { sigs: &sigs, vars: vec![HashMap::new()], locals: Vec::new(), result: f.result, loop_depth: 0 };
-        for (name, ty) in &f.params {
-            if checker.vars[0].contains_key(name) { return Err(err(f.offset, format!("duplicate parameter `{name}`"))); }
-            checker.add_var(name.clone(), *ty, false);
-        }
+        let signature = &sigs[&f.name];
+        let mut checker = function_checker(f, &sigs, signature.result)?;
         let (body, returned) = checker.block(&f.body, false)?;
-        if !returned && f.result != Type::Unit { return Err(err(f.offset, format!("function `{}` does not return {}", f.name, f.result.name()))); }
-        functions.push(TypedFunction { name: f.name.clone(), params: sigs[&f.name].params.clone(), result: f.result, locals: checker.locals, body });
+        if !returned && signature.result != Type::Unit { return Err(err(f.offset, format!("function `{}` does not return {}", f.name, signature.result.name()))); }
+        functions.push(TypedFunction { name: f.name.clone(), params: signature.params.clone(), result: signature.result, locals: checker.locals, body });
     }
     Ok(TypedProgram { functions })
 }
@@ -301,6 +332,12 @@ mod tests {
         assert!(parse_and_check("bazar(\"{unknown}\")").is_err());
         assert!(parse_and_check("bazar(\"{}\")").is_err());
         assert!(parse_and_check("bazar(\"hello\", 1)").is_err());
+    }
+    #[test]
+    fn expression_function_return_inference_handles_forward_calls_and_rejects_cycles() {
+        let p = parse_and_check("koroche square(x:i32) = times(x,x)\n koroche times(x:i32,y:i32) = x*y\n bazar(square(4))").unwrap();
+        assert_eq!(p.functions[0].result, Type::I32);
+        assert!(parse_and_check("koroche again(x:i32) = again(x)\n koroche main(){}").unwrap_err().message.contains("explicit"));
     }
     #[test]
     fn checks_return_signatures() {
