@@ -1,0 +1,10 @@
+// Start a trusted local server on 127.0.0.1:8080 that serves /hello.json.
+koroche fetch(url:str)->Result<String,String> {
+    gaz rest = pozovi("GET", url) ti_pon
+    otebis zaebis(rest)
+}
+
+razberi fetch("http://127.0.0.1:8080/hello.json") {
+    zaebis(body) => { bazar(body) }
+    ne_vyvez(error) => { bazar("Ошибка API: {error}") }
+}
