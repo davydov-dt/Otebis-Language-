@@ -63,3 +63,17 @@ fn soberi_rejects_source_overwrite() {
     assert!(!output.status.success());
     assert_eq!(fs::read_to_string(input).unwrap(), source);
 }
+
+#[test]
+fn pognali_forwards_arguments_and_exit_code() {
+    let dir = TestDir::new();
+    let input = dir.0.join("run.ot");
+    fs::write(&input, r#"koroche main() {
+        gaz arg = std::env::args().nth(1).unwrap();
+        bazar(arg);
+        std::process::exit(7);
+    }"#).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_otebis")).current_dir(&dir.0).arg("pognali").arg(&input).arg("--").arg("a value with spaces").output().unwrap();
+    assert_eq!(output.status.code(), Some(7), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "a value with spaces\n");
+}
