@@ -20,7 +20,7 @@ impl Ownership<'_> {
                     state.live.remove(&id); expr.kind = TypedKind::MoveVar(id);
                 }
             }
-            TypedKind::MakeString(value) | TypedKind::CloneString(value) | TypedKind::Length(value) | TypedKind::Unary(_,value) => self.expression(value,false,state)?,
+            TypedKind::ResultValue { payload:value,.. } | TypedKind::MakeString(value) | TypedKind::CloneString(value) | TypedKind::Length(value) | TypedKind::Unary(_,value) => self.expression(value,false,state)?,
             TypedKind::Binary(_,left,right) => { self.expression(left,false,state)?; self.expression(right,false,state)?; }
             TypedKind::Concat(left,right) => {
                 self.expression(left,false,state)?;
@@ -52,7 +52,7 @@ impl Ownership<'_> {
                 }
                 TypedStmt::Return(value) => { if let Some(value) = value { self.expression(value,value.ty==Type::String,state)?; } }
                 TypedStmt::Expr(value) | TypedStmt::Panic(value) => self.expression(value,false,state)?,
-                TypedStmt::If { condition, then_body, else_body, .. } => {
+                TypedStmt::If { condition, then_body, else_body, .. } | TypedStmt::Match { value:condition, ok_body:then_body, err_body:else_body, .. } => {
                     self.expression(condition,false,state)?;
                     let mut a=state.clone(); let mut b=state.clone();
                     self.block(then_body,&mut a)?; self.block(else_body,&mut b)?;

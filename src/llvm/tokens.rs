@@ -47,7 +47,7 @@ pub(super) fn tokenize(source: &str) -> Result<Vec<Token<'_>>, ParseError> {
             (Tag::Literal, text.len())
         } else {
             let rest = &source[start..];
-            let op = ["..=", "->", "==", "!=", "<=", ">=", "&&", "||", "+=", "-=", "*=", "/=", "%=", "..", "::"].into_iter().find(|op| rest.starts_with(op));
+            let op = ["..=", "->", "=>", "==", "!=", "<=", ">=", "&&", "||", "+=", "-=", "*=", "/=", "%=", "..", "::"].into_iter().find(|op| rest.starts_with(op));
             (Tag::Symbol, op.map_or(text.len(), str::len))
         };
         let end = start + len;

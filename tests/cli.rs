@@ -345,3 +345,25 @@ fn llvm_string_ownership_transfers_through_functions_and_returns() {
     assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
     assert_eq!(String::from_utf8_lossy(&result.stdout), "[Привет] 12\ntwo\n");
 }
+
+#[test]
+fn llvm_result_scalar_constructors_and_exhaustive_match() {
+    if !llvm_tools_available() { return; }
+    let dir = TestDir::new(); let source = dir.0.join("result.ot");
+    fs::write(&source, r#"koroche safe(n:i32)->Result<i64,str> {
+        esli n<0 { otebis ne_vyvez("negative") }
+        otebis zaebis(42i64)
+    }
+    gaz v_pol r:Result<i64,str> = zaebis(-5i64)
+    razberi r { zaebis(value)=>{ bazar(value) }, ne_vyvez(msg)=>{ bazar(msg) } }
+    r=safe(-1)
+    razberi r { ne_vyvez(msg)=>{bazar(msg)}, zaebis(value)=>{bazar(value)} }
+    gaz f:Result<f64,bool> = zaebis(-1.25)
+    razberi f { zaebis(value)=>{bazar(value)},ne_vyvez(error)=>{bazar(error)} }
+    gaz b:Result<f64,bool> = ne_vyvez(true)
+    razberi b {zaebis(value)=>{bazar(value)},ne_vyvez(error)=>{bazar(error)} }
+    "#).unwrap();
+    let result=Command::new(env!("CARGO_BIN_EXE_otebis")).current_dir(&dir.0).arg("pognali").arg(source).output().unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    assert_eq!(String::from_utf8_lossy(&result.stdout), "-5\nnegative\n-1.25\ntrue\n");
+}

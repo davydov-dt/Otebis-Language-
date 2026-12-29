@@ -14,16 +14,17 @@ pub enum TypedStmt {
     Let(usize, TypedExpr), Assign(usize, TypedExpr), Return(Option<TypedExpr>), Expr(TypedExpr), Panic(TypedExpr),
     If { condition: TypedExpr, then_body: Vec<TypedStmt>, else_body: Vec<TypedStmt>, ends: bool },
     While { condition: TypedExpr, body: Vec<TypedStmt> }, Break, Continue,
+    Match { value: TypedExpr, ok_id: usize, ok_body: Vec<TypedStmt>, err_id: usize, err_body: Vec<TypedStmt>, ends: bool },
     For { id: usize, start: TypedExpr, end: TypedExpr, inclusive: bool, body: Vec<TypedStmt> },
 }
-impl TypedStmt { pub(super) fn terminates(&self) -> bool { matches!(self, Self::Return(_) | Self::If { ends: true, .. } | Self::Break | Self::Continue | Self::Panic(_)) } }
+impl TypedStmt { pub(super) fn terminates(&self) -> bool { matches!(self, Self::Return(_) | Self::If { ends: true, .. } | Self::Match { ends: true, .. } | Self::Break | Self::Continue | Self::Panic(_)) } }
 #[derive(Debug, Clone)]
 pub struct TypedExpr { pub ty: Type, pub kind: TypedKind, pub offset: usize }
 #[derive(Debug, Clone)]
 pub enum TypedKind {
     I32(i32), I64(i64), F64(f64), Bool(bool), Text(String), Var(usize), MoveVar(usize),
     Unary(Unary, Box<TypedExpr>), Binary(Binary, Box<TypedExpr>, Box<TypedExpr>),
-    Call(String, Vec<TypedExpr>), MakeString(Box<TypedExpr>), CloneString(Box<TypedExpr>), Concat(Box<TypedExpr>, Box<TypedExpr>), Length(Box<TypedExpr>), Bazar(Option<Box<TypedExpr>>), BazarFormat { format: String, args: Vec<TypedExpr> },
+    Call(String, Vec<TypedExpr>), ResultValue { success: bool, payload: Box<TypedExpr> }, MakeString(Box<TypedExpr>), CloneString(Box<TypedExpr>), Concat(Box<TypedExpr>, Box<TypedExpr>), Length(Box<TypedExpr>), Bazar(Option<Box<TypedExpr>>), BazarFormat { format: String, args: Vec<TypedExpr> },
 }
 #[derive(Clone)]
 struct Signature { params: Vec<Type>, result: Type }
@@ -106,6 +107,13 @@ impl<'a> Checker<'a> {
                 let rhs = self.expression(right, if text_add { None } else { Some(lhs.ty) })?;
                 self.binary(*op, lhs, rhs, offset)?
             }
+            ExprKind::Call(name, args) if name == "zaebis" || name == "ne_vyvez" => {
+                if args.len()!=1 { return Err(err(offset,"Result constructor expects one payload")); }
+                let Some(ty @ Type::Result(ok,error))=expected else { return Err(err(offset,"Result constructor needs explicit Result<T,E> context")); };
+                let success=name=="zaebis";
+                let payload=self.expression(&args[0],Some(if success {ok.ty()} else {error.ty()}))?;
+                TypedExpr { ty,kind:TypedKind::ResultValue { success,payload:Box::new(payload) },offset }
+            }
             ExprKind::Call(name, args) if name == "String" => {
                 if args.len() != 1 { return Err(err(offset, "String expects one static str argument")); }
                 TypedExpr { ty: Type::String, kind: TypedKind::MakeString(Box::new(self.expression(&args[0], Some(Type::Str))?)), offset }
@@ -158,7 +166,7 @@ impl<'a> Checker<'a> {
                         };
                         format.push_str(match value.ty {
                             Type::I32 => "%d", Type::I64 => "%lld", Type::F64 => "%.17g", Type::Bool | Type::Str | Type::String => "%s",
-                            Type::Unit => return Err(err(offset, "bazar cannot print a unit value")),
+                            Type::Unit | Type::Result(..) => return Err(err(offset, "bazar cannot print unit or Result; razberi Result first")),
                         });
                         values.push(value);
                     }
@@ -171,7 +179,7 @@ impl<'a> Checker<'a> {
         } else {
             if args.len() > 1 { return Err(err(offset, "bazar accepts one non-format value or a literal format string")); }
             let value = args.first().map(|arg| self.expression(arg, None)).transpose()?;
-            if value.as_ref().is_some_and(|x| x.ty == Type::Unit) { return Err(err(offset, "bazar cannot print a unit value")); }
+            if value.as_ref().is_some_and(|x| matches!(x.ty,Type::Unit|Type::Result(..))) { return Err(err(offset, "bazar cannot print unit or Result; razberi Result first")); }
             TypedKind::Bazar(value.map(Box::new))
         };
         Ok(TypedExpr { ty: Type::Unit, kind, offset })
@@ -232,6 +240,15 @@ impl<'a> Checker<'a> {
             StmtKind::Break | StmtKind::Continue => {
                 if self.loop_depth == 0 { return Err(err(offset, "hvatit and dalshe are valid only inside a loop")); }
                 if matches!(stmt.kind, StmtKind::Break) { TypedStmt::Break } else { TypedStmt::Continue }
+            }
+            StmtKind::Match { value,ok_name,ok_body,err_name,err_body } => {
+                let value=self.expression(value,None)?;
+                let Type::Result(ok,error)=value.ty else { return Err(err(offset,"razberi requires a Result value")); };
+                self.vars.push(HashMap::new()); let ok_id=self.add_var(ok_name.clone(),ok.ty(),false).id;
+                let a=self.block(ok_body,false); self.vars.pop(); let (ok_body,ok_ends)=a?;
+                self.vars.push(HashMap::new()); let err_id=self.add_var(err_name.clone(),error.ty(),false).id;
+                let b=self.block(err_body,false); self.vars.pop(); let (err_body,err_ends)=b?;
+                TypedStmt::Match {value,ok_id,ok_body,err_id,err_body,ends:ok_ends&&err_ends}
             }
             StmtKind::If { condition, then_body, else_body } => {
                 let condition = self.expression(condition, Some(Type::Bool))?;
@@ -386,5 +403,21 @@ mod string_tests {
             ("koroche f()->String { otebis 1 }\nkoroche main(){}", "expected String"),
             ("gaz a=String(42)", "expected str"),
         ] { assert!(parse_and_check(src).unwrap_err().message.contains(msg), "{src}"); }
+    }
+}
+
+#[cfg(test)]
+mod result_tests {
+    use super::*;
+    #[test]
+    fn result_requires_concrete_types_and_exhaustive_arms() {
+        for (src,msg) in [
+            ("gaz a=zaebis(1)", "explicit Result"),
+            ("gaz a:Result<i32,bool> = zaebis(false)", "expected i32"),
+            ("gaz a:Result<i32,bool> = zaebis(1); razberi a { zaebis(x){} }", "missing ne_vyvez"),
+            ("gaz a:Result<i32,bool> = zaebis(1); razberi a { zaebis(x){} zaebis(y){} ne_vyvez(e){} }", "duplicate"),
+            ("gaz a:Result<i32,bool> = zaebis(1); bazar(a)", "razberi Result"),
+            ("gaz a:Result<Result<i32,bool>,bool> = zaebis(1)", "payload"),
+        ] { let error=parse_and_check(src).unwrap_err(); assert!(error.message.contains(msg), "{src}: {}",error.message); }
     }
 }

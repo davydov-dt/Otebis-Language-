@@ -3,9 +3,16 @@ use super::tokens::{tokenize, Tag, Token};
 use crate::parser::ParseError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Type { Unit, I32, I64, F64, Bool, Str, String }
+pub enum Type { Unit, I32, I64, F64, Bool, Str, String, Result(Atom, Atom) }
+/// Non-recursive payload types of the initial concrete Result family.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Atom { I32, I64, F64, Bool, Str }
+impl Atom {
+    pub fn ty(self) -> Type { match self { Self::I32=>Type::I32, Self::I64=>Type::I64, Self::F64=>Type::F64, Self::Bool=>Type::Bool, Self::Str=>Type::Str } }
+    fn from_type(ty:Type)->Option<Self> { Some(match ty { Type::I32=>Self::I32,Type::I64=>Self::I64,Type::F64=>Self::F64,Type::Bool=>Self::Bool,Type::Str=>Self::Str,_=>return None }) }
+}
 impl Type {
-    pub fn name(self) -> &'static str { match self { Self::Unit => "()", Self::I32 => "i32", Self::I64 => "i64", Self::F64 => "f64", Self::Bool => "bool", Self::Str => "str", Self::String => "String" } }
+    pub fn name(self) -> String { match self { Self::Unit => "()", Self::I32 => "i32", Self::I64 => "i64", Self::F64 => "f64", Self::Bool => "bool", Self::Str => "str", Self::String => "String", Self::Result(ok,err)=>return format!("Result<{},{}>",ok.ty().name(),err.ty().name()) }.into() }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +35,7 @@ pub enum StmtKind {
     Return(Option<Expr>), Expr(Expr),
     If { condition: Expr, then_body: Vec<Stmt>, else_body: Option<Vec<Stmt>> },
     While { condition: Expr, body: Vec<Stmt> }, Break, Continue,
+    Match { value: Expr, ok_name: String, ok_body: Vec<Stmt>, err_name: String, err_body: Vec<Stmt> },
     For { name: String, start: Expr, end: Expr, inclusive: bool, body: Vec<Stmt> },
 }
 #[derive(Debug, Clone, PartialEq)]
@@ -39,7 +47,7 @@ const MAX_RECURSION: usize = 128;
 struct Parser<'a> { source: &'a str, tokens: Vec<Token<'a>>, at: usize, depth: usize }
 
 fn reserved(text: &str) -> bool {
-    matches!(text, "gaz" | "v_pol" | "koroche" | "otebis" | "tashi" | "esli" | "inache" | "poka" | "kruti" | "in" | "itd" | "hvatit" | "dalshe" | "razberi" | "zaebis" | "ne_vyvez" | "ti_pon" | "pofig" | "bazar" | "pizdec" | "poehali" | "zhdi" | "pozovi" | "true" | "false" | "i32" | "i64" | "f64" | "bool" | "str" | "String" | "len" | "clone")
+    matches!(text, "gaz" | "v_pol" | "koroche" | "otebis" | "tashi" | "esli" | "inache" | "poka" | "kruti" | "in" | "itd" | "hvatit" | "dalshe" | "razberi" | "zaebis" | "ne_vyvez" | "ti_pon" | "pofig" | "bazar" | "pizdec" | "poehali" | "zhdi" | "pozovi" | "true" | "false" | "i32" | "i64" | "f64" | "bool" | "str" | "String" | "len" | "clone" | "Result")
 }
 
 fn binding(op: &str) -> Option<(Binary, u8)> {
@@ -109,11 +117,20 @@ impl<'a> Parser<'a> {
     }
     fn ty(&mut self) -> Result<Type, ParseError> {
         let result = match self.current().text {
+            "Result" => {
+                self.take(); self.expect("<")?;
+                let a=self.payload_type()?; self.expect(",")?; let b=self.payload_type()?; self.expect(">")?;
+                return Ok(Type::Result(a,b));
+            }
             "i32" => Type::I32, "i64" => Type::I64, "f64" => Type::F64, "bool" => Type::Bool, "str" => Type::Str, "String" => Type::String,
             "(" => { self.take(); self.expect(")")?; return Ok(Type::Unit); }
             other => return Err(self.error(format!("type `{other}` is not supported by the native LLVM backend yet"))),
         };
         self.take(); Ok(result)
+    }
+    fn payload_type(&mut self) -> Result<Atom, ParseError> {
+        let ty=match self.current().text { "i32"=>Type::I32,"i64"=>Type::I64,"f64"=>Type::F64,"bool"=>Type::Bool,"str"=>Type::Str,_=>return Err(self.error("Result payload must be i32, i64, f64, bool or str; nested Result and owned payloads are not supported yet")) };
+        self.take(); Ok(Atom::from_type(ty).expect("allowed atom"))
     }
     fn nested<T>(&mut self, parse: impl FnOnce(&mut Self) -> Result<T, ParseError>) -> Result<T, ParseError> {
         if self.depth >= MAX_RECURSION { return Err(self.error("native syntax nesting exceeds 128 levels")); }
@@ -174,6 +191,19 @@ impl<'a> Parser<'a> {
             self.terminator()?; StmtKind::Break
         } else if self.eat("dalshe") {
             self.terminator()?; StmtKind::Continue
+        } else if self.eat("razberi") {
+            let value=self.expr(1)?; self.expect("{")?;
+            let mut ok=None; let mut error=None;
+            while !self.eat("}") {
+                let success=if self.eat("zaebis") { true } else if self.eat("ne_vyvez") { false } else { return Err(self.error("razberi Result expects zaebis and ne_vyvez arms")); };
+                self.expect("(")?; let name=self.ident()?; self.expect(")")?;
+                self.eat("=>"); let body=self.block()?; self.eat(",");
+                let slot=if success { &mut ok } else { &mut error };
+                if slot.replace((name,body)).is_some() { return Err(self.error("duplicate razberi Result arm")); }
+            }
+            let (ok_name,ok_body)=ok.ok_or_else(||self.error("non-exhaustive razberi: missing zaebis arm"))?;
+            let (err_name,err_body)=error.ok_or_else(||self.error("non-exhaustive razberi: missing ne_vyvez arm"))?;
+            StmtKind::Match { value,ok_name,ok_body,err_name,err_body }
         } else if self.eat("esli") {
             let condition = self.expr(1)?;
             let then_body = self.block()?;
@@ -220,7 +250,7 @@ impl<'a> Parser<'a> {
             (Tag::Number, _) => ExprKind::Number(token.text.to_owned()),
             (Tag::Literal, _) => ExprKind::Text(decode_text(&token)?),
             (Tag::Word, "true" | "false") => ExprKind::Bool(token.text == "true"),
-            (Tag::Word, name) if !reserved(name) || matches!(name, "bazar" | "pizdec" | "String" | "len" | "clone") => {
+            (Tag::Word, name) if !reserved(name) || matches!(name, "bazar" | "pizdec" | "String" | "len" | "clone" | "zaebis" | "ne_vyvez") => {
                 if self.eat("(") {
                     let mut args = Vec::new();
                     while !self.eat(")") { args.push(self.expr(1)?); if self.eat(")") { break; } self.expect(",")?; }

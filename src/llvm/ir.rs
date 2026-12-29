@@ -3,7 +3,7 @@ use super::syntax::{Binary, Type, Unary};
 use super::typed::{TypedExpr, TypedFunction, TypedKind, TypedProgram, TypedStmt};
 use std::fmt::Write;
 
-fn ir_type(ty: Type) -> &'static str { match ty { Type::Unit => "void", Type::I32 => "i32", Type::I64 => "i64", Type::F64 => "double", Type::Bool => "i1", Type::Str | Type::String => "ptr" } }
+fn ir_type(ty: Type) -> &'static str { match ty { Type::Unit => "void", Type::I32 => "i32", Type::I64 => "i64", Type::F64 => "double", Type::Bool => "i1", Type::Str | Type::String => "ptr", Type::Result(..) => "{ i1, i64, ptr }" } }
 fn mangled(name: &str) -> String { format!("ot_f_{}", name.bytes().map(|b| format!("{b:02x}")).collect::<String>()) }
 
 #[derive(Default)]
@@ -58,6 +58,25 @@ impl<'a> FunctionEmitter<'a> {
         let args = values.iter().map(|value| format!("{} {}", ir_type(value.ty), value.operand)).collect::<Vec<_>>().join(", ");
         let instruction = format!("call {} @{}({args})", ir_type(result), mangled(name));
         if result == Type::Unit { self.inst(instruction); Value::unit() } else { self.value(result, instruction) }
+    }
+    fn result_value(&mut self, ty:Type, success:bool, payload:Value)->Value {
+        // Both inactive fields are initialized, no load from undefined storage.
+        let kind=if success { "true" } else { "false" };
+        let tagged=self.value(ty,format!("insertvalue {} zeroinitializer, i1 {kind}, 0",ir_type(ty)));
+        let (index,packed)=match payload.ty {
+            Type::Str => (2,payload),
+            Type::I64 => (1,payload),
+            Type::I32|Type::Bool => (1,self.value(Type::I64,format!("zext {} {} to i64",ir_type(payload.ty),payload.operand))),
+            Type::F64 => (1,self.value(Type::I64,format!("bitcast double {} to i64",payload.operand))),
+            _=>unreachable!("checked Result payload"),
+        };
+        self.value(ty,format!("insertvalue {} {}, {} {}, {index}",ir_type(ty),tagged.operand,ir_type(packed.ty),packed.operand))
+    }
+    fn result_tag(&mut self,value:&Value)->Value { self.value(Type::Bool,format!("extractvalue {} {}, 0",ir_type(value.ty),value.operand)) }
+    fn result_payload(&mut self,value:&Value,ty:Type)->Value {
+        if ty==Type::Str { return self.value(ty,format!("extractvalue {} {}, 2",ir_type(value.ty),value.operand)); }
+        let bits=self.value(Type::I64,format!("extractvalue {} {}, 1",ir_type(value.ty),value.operand));
+        match ty { Type::I64=>bits,Type::I32|Type::Bool=>self.value(ty,format!("trunc i64 {} to {}",bits.operand,ir_type(ty))),Type::F64=>self.value(ty,format!("bitcast i64 {} to double",bits.operand)),_=>unreachable!("checked Result payload") }
     }
     fn printable(&mut self, value: Value) -> Value {
         if value.ty == Type::Bool {
@@ -140,6 +159,7 @@ impl<'a> FunctionEmitter<'a> {
                 };
                 self.value(ty, format!("{instruction} {} {}, {}", ir_type(lhs.ty), lhs.operand, rhs.operand))
             }
+            TypedKind::ResultValue {success,payload} => { let payload=self.expr(payload); self.result_value(ty,*success,payload) }
             TypedKind::MakeString(source) | TypedKind::CloneString(source) => {
                 let source = self.expr(source);
                 let mut value = self.value(Type::String, format!("call ptr @ot_copy_text(ptr {})", source.operand));
@@ -212,6 +232,17 @@ impl<'a> FunctionEmitter<'a> {
                 let targets = self.loops.last().expect("checked loop control");
                 let target = if matches!(stmt, TypedStmt::Break) { targets.0.clone() } else { targets.1.clone() };
                 let depth = targets.2; self.cleanup(depth); self.term(format!("br label %{target}"));
+            }
+            TypedStmt::Match {value,ok_id,ok_body,err_id,err_body,ends} => {
+                let value=self.expr(value); let tag=self.result_tag(&value);
+                let Type::Result(ok,error)=value.ty else { unreachable!("checked Result") };
+                let a=self.fresh_label(); let b=self.fresh_label(); let join=self.fresh_label();
+                self.term(format!("br i1 {}, label %{a}, label %{b}",tag.operand));
+                self.label(&a); let payload=self.result_payload(&value,ok.ty()); self.store(*ok_id,&payload); self.block(ok_body);
+                if !self.terminated {self.term(format!("br label %{join}"));}
+                self.label(&b); let payload=self.result_payload(&value,error.ty()); self.store(*err_id,&payload); self.block(err_body);
+                if !self.terminated {self.term(format!("br label %{join}"));}
+                if !ends {self.label(&join);}
             }
             TypedStmt::If { condition, then_body, else_body, ends } => {
                 let v = self.expr(condition);
