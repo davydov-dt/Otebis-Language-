@@ -19,7 +19,7 @@ fn source_to_llvm(path: &Path) -> Result<String, String> {
 }
 
 fn help() {
-    println!("otebis {}\n\nUsage: otebis <command>\n\n  soberi <file.ot> [-o PATH] [--backend rust|llvm] [--debug]   Build a native executable\n  pognali <file.ot> [-- args...]   Build and run a native executable\n  prover <file.ot>  Type-check without linking or running\n  emit-llvm <file.ot>   Print directly generated LLVM IR\n  emit <file.ot>   Print the generated Rust compatibility source\n  --version        Display compiler version\n  --help           Show this help", otebis::VERSION);
+    println!("otebis {}\n\nUsage: otebis <command>\n\n  soberi <file.ot> [-o PATH] [--backend rust|llvm] [--debug]   Build a native executable\n  pognali <file.ot> [-- args...]   Build and run a native executable\n  prover <file.ot> [--backend rust|llvm]  Type-check without linking or running\n  emit-llvm <file.ot>   Print directly generated LLVM IR\n  emit <file.ot>   Print the generated Rust compatibility source\n  --version        Display compiler version\n  --help           Show this help", otebis::VERSION);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -60,6 +60,18 @@ fn compile(input: &Path, output: &Path, debug: bool, backend: Backend) -> Result
     }
 }
 
+fn check_args(args: &[OsString]) -> Result<(PathBuf, Backend), String> {
+    let mut input = None; let mut backend = None; let mut at = 0;
+    while at < args.len() {
+        if args[at] == "--backend" && backend.is_none() {
+            at += 1; backend = Some(backend_name(args.get(at).ok_or_else(|| "ne_vyvez: missing backend name".to_owned())?)?);
+        } else if input.is_none() && !args[at].to_string_lossy().starts_with('-') { input = Some(PathBuf::from(&args[at])); }
+        else { return Err("Usage: otebis prover <file.ot> [--backend rust|llvm]".into()); }
+        at += 1;
+    }
+    Ok((input.ok_or_else(|| "Usage: otebis prover <file.ot> [--backend rust|llvm]".to_owned())?, backend.unwrap_or(Backend::Rust)))
+}
+
 fn dispatch(args: Vec<OsString>) -> Result<ExitCode, String> {
     let Some(command) = args.first().and_then(|s| s.to_str()) else {
         help();
@@ -84,10 +96,11 @@ fn dispatch(args: Vec<OsString>) -> Result<ExitCode, String> {
             return Ok(ExitCode::from(status.code().and_then(|code| u8::try_from(code).ok()).unwrap_or(1)));
         }
         "prover" | "check" => {
-            if args.len() != 2 { return Err("Usage: otebis prover <file.ot>".into()); }
-            let input = Path::new(&args[1]);
-            let rust = source_to_rust(input)?;
-            otebis::backend::check(input, &rust)?;
+            let (input, backend) = check_args(&args[1..])?;
+            match backend {
+                Backend::Rust => otebis::backend::check(&input, &source_to_rust(&input)?)?,
+                Backend::Llvm => otebis::llvm::toolchain::check(&source_to_llvm(&input)?)?,
+            }
             println!("zaebis: {} checked", input.display());
         }
         "emit-llvm" => {

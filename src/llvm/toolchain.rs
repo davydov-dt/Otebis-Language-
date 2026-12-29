@@ -47,3 +47,15 @@ pub fn compile(input: &Path, ir: &str, output: &Path, debug: bool) -> Result<(),
     }
     work.clean(); Ok(())
 }
+
+/// Type checking occurs before this function. Ask LLVM itself to verify the
+/// generated module without producing or running any executable.
+pub fn check(ir: &str) -> Result<(), String> {
+    let work = WorkDir::new(&env::temp_dir(), ir)?;
+    if let Some(clang) = env::var_os("OTEBIS_CLANG") {
+        run(Command::new(clang).args(["-x", "ir", "-c", "-O0"]).arg(&work.ir).arg("-o").arg(work.dir.join("native.o")), "clang IR check", &work.ir)?;
+    } else {
+        run(Command::new(tool("OTEBIS_LLVM_OPT", "opt")).args(["-passes=verify", "-disable-output"]).arg(&work.ir), "LLVM verifier", &work.ir)?;
+    }
+    work.clean(); Ok(())
+}
