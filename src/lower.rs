@@ -11,6 +11,10 @@ fn keyword(word: &str) -> Option<&'static str> {
         "tashi" => "use",
         "esli" => "if",
         "inache" => "else",
+        "poka" => "while",
+        "kruti" => "for",
+        "hvatit" => "break",
+        "dalshe" => "continue",
         _ => return None,
     })
 }
@@ -46,6 +50,12 @@ mod tests {
     fn lowers_conditionals() {
         assert_eq!(lower("esli x > 0 { otebis 1; } inache { otebis 0; }").unwrap(),
                    "if x > 0 { return 1; } else { return 0; }");
+    }
+
+    #[test]
+    fn lowers_loops_and_loop_control() {
+        assert_eq!(lower("poka ready { kruti i in items { esli i == 0 { dalshe; } hvatit; } }").unwrap(),
+                   "while ready { for i in items { if i == 0 { continue; } break; } }");
     }
 
     #[test]
