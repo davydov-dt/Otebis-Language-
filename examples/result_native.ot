@@ -1,0 +1,21 @@
+koroche divide(a:i32,b:i32)->Result<i32,String> {
+    esli b==0 { otebis ne_vyvez(String("На ноль делить нельзя")) }
+    esli a == -2147483648 && b == -1 {
+        otebis ne_vyvez(String("Переполнение"))
+    }
+    otebis zaebis(a/b)
+}
+
+koroche process(a:i32,b:i32)->Result<i32,String> {
+    gaz number = divide(a,b) ti_pon
+    otebis zaebis(number*2)
+}
+
+razberi process(84,2) {
+    zaebis(value) => { bazar("Ответ: {value}") }
+    ne_vyvez(error) => { bazar("Ошибка: {error}") }
+}
+razberi process(42,0) {
+    zaebis(value) => { bazar("Ответ: {value}") }
+    ne_vyvez(error) => { bazar("Ошибка: {error}") }
+}
